@@ -1,0 +1,36 @@
+#pragma once
+#include <cstdarg>
+#include <cstdint>
+#include <string>
+
+#include "b3cpu.h"
+
+namespace rt {
+
+// Logging. The environment variable B3_TRACE=1 logs kernel and IPC calls; B3_TRACE=2 adds guest backtraces.
+extern bool g_trace, g_trace_bt;
+std::string backtrace(CPU* c);
+void log(const char* fmt, ...);
+[[noreturn]] void fatal(CPU* c, const char* fmt, ...);
+void dump_cpu(CPU* c);
+
+// Function lookup across all recompiled modules.
+void init_dispatch();
+
+// The one local user account (am, acc).
+constexpr uint64_t kUserIdLo = 0x0123456789ABCDEFull, kUserIdHi = 0x0FEDCBA987654321ull;
+
+b3_fn lookup(uint64_t addr);
+std::string describe(uint64_t addr);  // "main+0x1234"
+
+void install_crash_handler();
+
+// Paths from layout.txt: the user's decrypted RomFS image and a folder for save data etc.
+struct Config {
+    std::string romfs;     // romfs.bin
+    std::string data_dir;  // writable: save/, sdcard/, gpu/
+    uint64_t program_id = 0;
+};
+Config& config();
+
+}  // namespace rt

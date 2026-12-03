@@ -1,0 +1,197 @@
+# b3: static recompilation of Bayonetta 3 (bring your own dump)
+
+This repository contains **no game content**: no code, assets, shaders, fonts or keys.
+Everything game-derived is produced on the user's machine from their own dump and
+lands in `work/`, which is git-ignored. `manifests/` contains only hashes used to
+recognise a supported build.
+
+## Supported build
+
+| Title | Title ID | Version | Program NCA SHA-256 |
+|---|---|---|---|
+| Bayonetta 3 | `01004A4010FEA000` | v0 (1.0.0) | `a6756c3a…87fe14` |
+
+## Phase 1: verify and extract your dump
+
+Requirements:
+- Python 3.9+ (standard library only; `pip install lz4` makes NSO decompression faster)
+- [hactoolnet](https://github.com/Thealexbarney/LibHac/releases) or hactool. Put the exe in `bin/` (git-ignored); it's found automatically. Alternatively put it on `PATH` or pass `--hactool PATH`.
+- `prod.keys` dumped from **your own** console (e.g. with Lockpick_RCM). This build uses
+  key generation 11, so the file must contain `header_key` and `master_key_0a`.
+- About 17 GiB free for the temporary NCA copy (about 31 GiB with `--romfs`)
+
+```powershell
+python tools/b3.py inspect "bayonetta 3/Bayonetta 3 [01004A4010FEA000][v0](Conv).nsp"
+```
+```powershell
+python tools/b3.py verify "bayonetta 3/Bayonetta 3 [01004A4010FEA000][v0](Conv).nsp"
+```
+```powershell
+python tools/b3.py extract "bayonetta 3/Bayonetta 3 [01004A4010FEA000][v0](Conv).nsp" --keys path/to/prod.keys
+```
+
+`extract` does the following:
+1. Copies the Program NCA out of the NSP and hashes it while copying. It refuses to continue on a mismatch.
+2. Runs hactoolnet to decrypt ExeFS (and RomFS with `--romfs`), then deletes the temporary NCA.
+3. Analyses every ExeFS file into `work/analysis/`:
+   - `<nso>.image.bin`: flat, unrelocated memory image (text | rodata | data | bss)
+   - `<nso>.json`: segments, build ID, MOD0, dynamic section, relocation counts
+   - `<nso>.symbols.tsv`: dynamic symbols (cross-module imports and exports, mangled)
+   - `main.npdm.json`: allowed system calls and services, thread and memory settings
+4. On the first run, pins the ExeFS hashes and build IDs into the manifest. Later runs check against them.
+
+`analyse <exefs-dir>` re-runs step 3 alone.
+
+## Phase 2: code analysis
+
+```powershell
+python tools/b3.py code
+```
+
+For every module it writes the following into `work/analysis/`:
+- `<mod>.functions.tsv`: every function, with its bounds, how it was found (unwind table, symbol, PLT stub, call target, pointer in data), name, and call statistics
+- `<mod>.code.json`: instruction-class counts, system registers, syscall sites, which imports are called most, indirect-branch statistics, coverage gaps
+- `<mod>.ghidra_symbols.txt`: for Ghidra's `ImportSymbolsScript.py`. Load `<mod>.image.bin` as raw `AARCH64:LE:64:v8A` at base 0 so the addresses line up.
+- `PHASE2_SUMMARY.md`: overview of all modules
+
+Ghidra is optional and only useful for a person reading specific functions; the pipeline doesn't need it.
+
+## Phase 3: recompiler
+
+`recomp/` is a C++20 tool, `b3recomp`, that turns ARMv8.0 AArch64 code into C: one C function per guest function, plus a dispatch table for indirect calls. Generated code talks to the runtime only through [recomp/include/b3cpu.h](recomp/include/b3cpu.h).
+
+```powershell
+cmake -S recomp -B recomp/build -G Ninja -DCMAKE_CXX_COMPILER=clang++
+```
+```powershell
+cmake --build recomp/build
+```
+```powershell
+recomp/build/b3recomp coverage work/analysis/main.image.bin work/analysis/main.functions.tsv --report work/analysis/main.unsupported.tsv
+```
+```powershell
+recomp/build/b3recomp gen work/analysis/main.image.bin work/analysis/main.functions.tsv work/recomp/main
+```
+
+What it supports:
+- **Integer:** all base A64 integer, branch, load/store, exclusive/atomic and system instructions used by the game.
+- **Floating point:** scalar FP and conversions.
+- **NEON:** arithmetic, compares, shuffles, TBL/TBX, immediates, shifts, by-element operations, widening/narrowing, and LD1–LD4/ST1–ST4.
+
+**Differential tests:** `python tools/recomp_test.py` compiles `recomp/tests/*.c` both for AArch64 (then recompiles it) and natively, runs both on the same inputs, and requires bit-identical results.
+
+Known limitations:
+- FPCR modes (flush-to-zero, default NaN, rounding) aren't emulated.
+- FRECPE/FRSQRTE are more precise than the hardware's estimates.
+- Most indirect jumps are classified at recompile time: `switch` jump tables are read from the image, and virtual/GOT tail calls become a dispatch. In `main`, 248 jumps in 225 functions stay unresolved. Those functions fall back to a `switch` over every instruction, which is correct but very slow to compile. They make up nearly all of the full build's 9 minutes.
+- `RET` is assumed to return to the C caller.
+
+## Phase 4: runtime
+
+`runtime/` stands in for the Switch's operating system. `tools/build_port.py` recompiles every module (`rtld`, `main`, `subsdk0`, `sdk`) at its load address and builds the runtime together with the generated code. The result is `work/port/build/b3port`, built from your own dump and kept on your machine. Build Eden's GPU library first (see Phase 5).
+
+```powershell
+python tools/build_eden.py
+```
+```powershell
+python tools/build_port.py
+```
+```powershell
+work/port/build/b3port work/port/layout.txt
+```
+
+**Warning: GPU safety.** On 2026-12-03 a run on an RTX 3080 Ti ended in GPU driver errors ("Illegal Instruction Encoding") and the whole PC went down. The cause is not known yet. Save your work before running with the Vulkan renderer. `B3_RENDERER=null` runs the game without touching the GPU (black window) and is the right choice for work that isn't about graphics.
+
+What the runtime has so far:
+- **Guest memory:** reserves a 39-bit address space, maps regions with Horizon memory states, and answers `QueryMemory`.
+- **Loader:** maps each module with the right segment permissions.
+- **Threads:** guest threads run on host threads.
+- **Kernel:** handles, events, Horizon mutexes, condition variables and address arbiters, heap/stack/physical mapping and `GetInfo`.
+- **Crash reports:** show the last game function entered, the registers, and the caller as `module+offset`.
+
+**IPC:** HIPC/CMIF requests (including domains and control messages) and TIPC, decoded in `runtime/src/ipc.cpp`. Services are C++ classes in `runtime/src/services/`:
+- `sm:`: service manager.
+- `lm`: logging.
+- `apm`: performance modes.
+- `appletOE`: applet manager, including library applets.
+- `aoc:u`, `pctl`: no DLC, no parental restrictions.
+- `time:u`: clocks, time shared memory, time zones.
+- `set`, `set:sys`: settings.
+- `bsd:u`, `sfdnsres`: offline networking.
+- `hid`: a Pro Controller for player 1, fed from the host's gamepad or keyboard.
+- `acc:u0`: one local user, no network account.
+- `nifm:u`, `prepo:u`: offline network, play reports discarded.
+- `audout:u`: PCM sound through `waveOut`. Bayonetta 3 mixes its own audio and plays it all through this service; a recording of it (`B3_AUDIO_DUMP`) has real signal.
+- `audren:u`: the game only uses its audio device part (names, volume). `hwopus`: only work-buffer sizes are asked for; decoding returns silence.
+- `mm:u`: video clock requests.
+- `nvdrv`, `vi`: handled by Eden's code in `b3gpu`.
+- `fsp-srv`:
+  - RomFS from `work/romfs.bin`; extract it with `python tools/b3.py extract <nsp> --romfs-image`.
+  - Save data and SD card as folders in `work/userdata/`.
+
+Unimplemented commands stop the run with the service name, command id and arguments. Set `B3_LENIENT=1` to let them return success instead, for exploration only.
+
+**Debugging build:** `python tools/build_port.py --check-calls` builds into `work/port-check` and verifies the stack pointer and callee-saved registers after every call. It finds miscompiled functions.
+
+**Controls** (player 1 is always a Pro Controller):
+- **Gamepad:** XInput, or a Sony DualSense / DualSense Edge over USB or Bluetooth (read as raw HID, Windows only). Buttons map by position: Xbox A and PlayStation Cross, the bottom button, are the Switch's B. Other controllers need Steam Input or DS4Windows to appear as XInput. `B3_INPUT_LOG=1` prints DualSense changes.
+- **Keyboard:**
+
+| Keys | Switch |
+|---|---|
+| WASD / IJKL | left / right stick |
+| Arrow keys | d-pad |
+| Enter, Space, F, G | A, B, X, Y |
+| Q, E, 1, 3 | L, R, ZL, ZR |
+| R, T | stick clicks |
+| Esc, Tab | Plus, Minus |
+
+**Environment variables:**
+
+| Variable | Effect |
+|---|---|
+| `B3_RENDERER=null` | No GPU use at all |
+| `B3_GPU_DEBUG=1` | Vulkan validation; needs the Khronos validation layer installed, otherwise it does nothing |
+| `B3_GPU_LOG=<filter>` | Eden's log filter, for example `*:Error` |
+| `B3_TRACE=1` / `2` | Log kernel and IPC calls / also guest backtraces |
+| `B3_FPS=1` | Log the frame rate every second |
+| `B3_INPUT_LOG=1` | Log DualSense button and stick changes |
+| `B3_AUTO_PRESS=<hex mask>` | Tap buttons every 2 s in unattended runs (1 = A, 400 = Plus) |
+| `B3_MUTE=1` | No sound output |
+| `B3_AUDIO_DUMP=<file.wav>` | Also write all sound output to a WAV file |
+| `B3_AUDIO_CUSHION=<ms>` | Sound kept queued ahead of playback (default 60; 0 = none, which crackles) |
+| `B3_LENIENT=1` | Unimplemented IPC commands succeed (exploration only) |
+
+Status: with the null renderer the game boots, runs its title scene, reacts to the controller and starts the opening movie at 30 fps. With Vulkan (2026-12-03, RTX 3080 Ti) it reaches gameplay at about 30 fps, with A tapped by `B3_AUTO_PRESS`. With the optional FFmpeg decoder (see below) cutscene video plays; without it cutscenes are black. Sound plays through `audout`: title music, menu sounds, speech and cutscene audio were heard on 2026-12-03, in sync with the picture. The longest run so far is 10 minutes without a crash.
+
+## Phase 5: graphics (in progress)
+
+Graphics come from Eden's GPU emulation (`video_core`, `shader_recompiler`, plus ported `nvdrv` and `nvnflinger` services). The plan is in [docs/phase5-plan.md](docs/phase5-plan.md). Eden's source is cloned into `third_party/eden` (git-ignored):
+
+```powershell
+git clone --depth 1 https://git.eden-emu.dev/eden-emu/eden.git third_party/eden
+```
+```powershell
+python tools/build_eden.py
+```
+
+`build_eden.py` builds glslang from source, then Eden's `common`, `shader_recompiler` and `video_core` with clang-cl, and links them with its `nvdrv` and `nvnflinger` services into `b3gpu.dll` (`runtime/eden/CMakeLists.txt`, output in `work/eden-build`). The runtime uses it through [runtime/src/gpu/b3gpu.h](runtime/src/gpu/b3gpu.h).
+- **Fetched from source:** Boost, lz4, zstd, xbyak, zbic, sirit, SPIRV-Headers, Vulkan-Headers, Vulkan-Utility-Libraries, VulkanMemoryAllocator, and FFmpeg headers (only when no FFmpeg package is present).
+- **Video decoding (optional):** cutscenes are VP9, decoded on the CPU with Eden's FFmpeg decoder. Unpack an FFmpeg 8.x shared build with `include/`, `lib/` and `bin/`, for example `ffmpeg-n8.1.4-win64-lgpl-shared-8.1.zip` from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases), to `work/ffmpeg/sdk` (or set `B3_FFMPEG_DIR`), then run `build_eden.py`. It needs avcodec, avutil and swresample, plus the libswscale headers; the DLLs are copied next to `b3port.exe`. Without it the decoder is a stub and cutscenes stay black.
+- **Video decoding on Linux:** set `B3_FFMPEG_DIR` to a prefix with FFmpeg 8.x headers and libraries; untested.
+- **Window:** Win32 only (`runtime/eden/glue/window_win32.cpp`). There is no Linux window backend yet, and nothing has been run on Linux.
+- **Device loss:** the process exits at once if the GPU device is lost, and the Vulkan driver pipeline cache is off.
+
+## License
+
+GPL-3.0 (see [LICENSE](LICENSE)). The project includes code derived from [Eden](https://git.eden-emu.dev/eden-emu/eden), itself a fork of yuzu. Ported files keep their original copyright and SPDX headers.
+
+## Roadmap
+
+1. Extraction and verification (done)
+2. Analysis: function discovery (Ghidra plus emulator tracing), syscall, service and NVN usage catalogue (done)
+3. Recompiler: AArch64 → C, with an indirect-branch table and an interpreter fallback (done)
+4. Runtime: Horizon system calls and services (filesystem, input, audio, display) (done; gameplay reached)
+5. **Graphics: GPU emulation on Vulkan first** (in progress), then NVN reimplemented on Vulkan
+6. Installer: recompile and build on the user's machine from their own dump
+7. Validation against an emulator, then enhancements

@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Implements what Eden's video_core needs from "the system" on top of the runtime:
+// guest memory, CPU write tracking, clocks, and start-up.
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <string>
+
+#include "common/fs/path_util.h"
+#include "common/logging.h"
+#include "common/scratch_buffer.h"
+#include "common/settings.h"
+#include "common/cpu_features.h"
+#include "core/hle/kernel/k_event.h"
+#include "core/hle/service/kernel_helpers.h"
+#include "glue.h"
+#include "video_core/rasterizer_interface.h"
+#include "video_core/renderer_base.h"
+#include "video_core/video_core.h"
+
+namespace b3 {
+B3GpuHost g_host{};
+
+namespace {
+Core::Frontend::EmuWindow* g_window; // never destroyed, like the system
+bool g_ready = false;
+} // namespace
+
+Core::System& System() {
+    static auto* s = new Core::System; // never destroyed: GPU threads run until the process exits
+    return *s;
+}
+} // namespace b3
+
+using b3::g_host;
+
+// ------------------------------------------------------------------ guest memory
+namespace Core::Memory {
+namespace {
+u64 A(Common::ProcessAddress a) {
+    return GetInteger(a);
+}
+} // namespace
+
+// The GPU must use the always-writable view. Pages outside its window are reported as unmapped.
+u8* Memory::GetPointerSilent(Common::ProcessAddress vaddr) {
+    return g_host.phys_ptr(A(vaddr));
+}
+u8* Memory::GetSpan(VAddr addr, std::size_t) {
+    return g_host.phys_ptr(addr);
+}
+bool Memory::ReadBlock(Common::ProcessAddress src, void* dst, std::size_t size) {
+    std::memcpy(dst, g_host.guest_base + A(src), size);
+    return true;
+}
+bool Memory::ReadBlockUnsafe(Common::ProcessAddress src, void* dst, std::size_t size) {
+    return ReadBlock(src, dst, size);
+}
+bool Memory::WriteBlock(Common::ProcessAddress dst, const void* src, std::size_t size) {
+    std::memcpy(g_host.guest_base + A(dst), src, size);
+    return true;
+}
+bool Memory::WriteBlockUnsafe(Common::ProcessAddress dst, const void* src, std::size_t size) {
+    return WriteBlock(dst, src, size);
+}
+bool Memory::ZeroBlock(Common::ProcessAddress dst, std::size_t size) {
+    std::memset(g_host.guest_base + A(dst), 0, size);
+    return true;
+}
+void Memory::Write32(Common::ProcessAddress addr, u32 data) {
+    std::memcpy(g_host.guest_base + A(addr), &data, sizeof data);
+}
+void Memory::RasterizerMarkRegionCached(Common::ProcessAddress vaddr, u64 size, bool cached) {
+    if (A(vaddr) != 0) {
+        g_host.mark_cached(A(vaddr), size, cached);
+    }
+}
+} // namespace Core::Memory
+
+// ------------------------------------------------------------------ system
+namespace Core {
+const u8* System::DeviceMemoryBase() {
+    return g_host.phys_base;
+}
+
+u64 System::GPUTicks() {
+    return Common::g_wall_clock.GetGPUTick();
+}
+
+void System::GatherGPUDirtyMemory(std::function<void(PAddr, size_t)>& callback) {
+    struct Ctx {
+        std::function<void(PAddr, size_t)>& cb;
+        Common::ScratchBuffer<u32> scratch;
+        Tegra::MaxwellDeviceMemoryManager& mm;
+    } ctx{callback, {}, host1x->MemoryManager()};
+    g_host.collect_lifted(
+        [](void* user, uint64_t page) {
+            auto& c = *static_cast<Ctx*>(user);
+            c.mm.ApplyOpOnPAddr(page, c.scratch, [&](DAddr d) { c.cb(d, Core::DEVICE_PAGESIZE); });
+        },
+        &ctx);
+}
+} // namespace Core
+
+// ------------------------------------------------------------------ events
+namespace Kernel {
+KEvent::KEvent() {
+    readable.host = g_host.event_create();
+}
+KEvent::~KEvent() {
+    g_host.event_destroy(readable.host);
+}
+void KEvent::Signal(KernelCore&) {
+    g_host.event_signal(readable.host);
+}
+void KEvent::Clear(KernelCore&) {
+    g_host.event_clear(readable.host);
+}
+} // namespace Kernel
+
+namespace Service::KernelHelpers {
+ServiceContext::ServiceContext(Core::System& system, std::string) : kernel{system.Kernel()} {}
+ServiceContext::~ServiceContext() = default;
+Kernel::KEvent* ServiceContext::CreateEvent(std::string&&) {
+    return new Kernel::KEvent;
+}
+void ServiceContext::CloseEvent(Kernel::KEvent* event) {
+    delete event;
+}
+} // namespace Service::KernelHelpers
+
+// ------------------------------------------------------------------ entry points
+extern "C" int b3gpu_init(const B3GpuHost* host) {
+    using namespace Common::FS;
+    g_host = *host;
+    const std::filesystem::path root{std::u8string(reinterpret_cast<const char8_t*>(host->data_dir))};
+    const auto set = [&](EdenPath which, const char* name) {
+        const auto dir = root / "gpu" / name;
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        SetEdenPath(which, dir);
+    };
+    set(EdenPath::EdenDir, "");
+    set(EdenPath::LogDir, "log");
+    set(EdenPath::ShaderDir, "shader");
+    set(EdenPath::DumpDir, "dump");
+    set(EdenPath::CacheDir, "cache");
+
+    auto& v = Settings::values;
+    v.renderer_backend.SetValue(Settings::RendererBackend::Vulkan);
+    if (const char* r = std::getenv("B3_RENDERER"); r && std::strcmp(r, "null") == 0) {
+        v.renderer_backend.SetValue(Settings::RendererBackend::Null);
+    }
+    // Not worth it: the file is rewritten in place, so a killed process can leave a torn one for the driver to load.
+    v.use_vulkan_driver_pipeline_cache.SetValue(false);
+    v.memory_layout_mode.SetValue(Settings::MemoryLayout::Memory_8Gb); // 33-bit physical window
+    v.nvdec_emulation.SetValue(Settings::NvdecEmulation::Cpu); // video on the CPU, never a GPU decoder
+    if (const char* d = std::getenv("B3_GPU_DEBUG"); d && *d == '1') {
+        v.renderer_debug.SetValue(true); // Vulkan validation layer, if installed
+    }
+    if (const char* f = std::getenv("B3_GPU_LOG")) {
+        v.log_filter.SetValue(f); // for example "*:Info Service.NVDRV:Debug"
+    }
+    Common::Log::Initialize();
+    Common::Log::SetColorConsoleBackendEnabled(true);
+    Common::Log::Start();
+
+    b3::g_window = b3::CreateGameWindow(1280, 720);
+    if (!b3::g_window) {
+        g_host.log("[gpu] cannot create the game window");
+        return 0;
+    }
+    auto& system = b3::System();
+    system.process.program_id = host->program_id;
+    system.host1x = std::make_unique<Tegra::Host1x::Host1x>(system);
+    VideoCore::CreateGPU(system.gpu, *b3::g_window, system);
+    if (!system.gpu) {
+        g_host.log("[gpu] cannot create the renderer (see the log above)");
+        return 0;
+    }
+    system.gpu->Start();
+    if (v.use_disk_shader_cache.GetValue()) {
+        system.gpu->Renderer().ReadRasterizer()->LoadDiskResources(
+            host->program_id, {}, [](VideoCore::LoadCallbackStage, size_t, size_t) {});
+    }
+    b3::StartServices();
+    b3::g_ready = true;
+    return 1;
+}
+
+extern "C" void b3gpu_guest_write(uint64_t page) {
+    if (!b3::g_ready) {
+        return;
+    }
+    auto& system = b3::System();
+    auto& gpu = system.GPU();
+    thread_local Common::ScratchBuffer<u32> scratch;
+    system.Host1x().MemoryManager().ApplyOpOnPAddr(page, scratch, [&](DAddr d) {
+        if (d < Core::DEVICE_PAGESIZE) {
+            return; // not mapped on the device any more
+        }
+        // The fault only reveals the page, not how much of it will be written: bring back results
+        // the GPU wrote elsewhere in the page before dropping the cached copy.
+        if (gpu.MustFlushRegion(d, Core::DEVICE_PAGESIZE)) {
+            (void)gpu.OnCPURead(d, Core::DEVICE_PAGESIZE);
+        }
+        gpu.InvalidateRegion(d, Core::DEVICE_PAGESIZE);
+    });
+}

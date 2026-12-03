@@ -1,0 +1,347 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Builds Eden's common, shader_recompiler and video_core libraries (third_party/eden)
+# as static libraries for the port, with clang-cl. Only what these libraries
+# need is fetched, from source, at the versions in Eden's cpmfile.json:
+#   Boost (headers + filesystem/context), lz4, zstd, xbyak, zbic, sirit, SPIRV-Headers,
+#   Vulkan-Headers, Vulkan-Utility-Libraries, VulkanMemoryAllocator, FFmpeg (headers, unless an
+#   FFmpeg package is present, see B3_FFMPEG_DIR).
+# Unused links (OpenSSL, hydrocarbon, jacinth, dynarmic) get empty stand-ins; common's
+# networking code is excluded.
+
+cmake_minimum_required(VERSION 3.25)
+project(b3_eden C CXX)
+
+set(EDEN_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/eden" CACHE PATH "Eden source tree")
+get_filename_component(EDEN_ROOT "${EDEN_ROOT}" ABSOLUTE)
+if (NOT EXISTS "${EDEN_ROOT}/src/video_core/CMakeLists.txt")
+    message(FATAL_ERROR "Eden not found at ${EDEN_ROOT} (clone it into third_party/eden)")
+endif()
+
+list(APPEND CMAKE_MODULE_PATH "${EDEN_ROOT}/CMakeModules" "${EDEN_ROOT}/externals/cmake-modules")
+include(DetectPlatform)
+include(DetectArchitecture)
+include(CompilerChecks)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(BUILD_SHARED_LIBS OFF)
+set(BUILD_TESTING OFF)
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+
+# Feature switches read by Eden's video_core CMakeLists
+set(ENABLE_OPENGL OFF)
+set(ENABLE_RESHADE OFF)
+set(ENABLE_LSFG OFF)
+set(ENABLE_NSIGHT_AFTERMATH OFF)
+set(YUZU_USE_EXTERNAL_FFMPEG OFF)
+
+# Global settings equivalent to Eden's top-level and src/ CMakeLists (Windows / clang-cl branch)
+add_compile_definitions(
+    EDEN_BUILD_ID="amd64" $<$<CONFIG:Debug>:_DEBUG> $<$<NOT:$<CONFIG:Debug>>:NDEBUG> YUZU_BOOST_v1)
+if (WIN32)
+    add_compile_definitions(_WIN32_WINNT=0x0A00 WINVER=0x0A00 _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_DEPRECATE
+                            _SCL_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if (MSVC)
+    add_compile_options(/EHsc /utf-8 /permissive- /volatile:iso /Zc:externConstexpr /Zc:inline /Zc:preprocessor
+                        $<$<COMPILE_LANGUAGE:CXX>:/GR-> /w)
+    if (ARCHITECTURE_x86_64)
+        # SSE4.1 baseline (all x86-64 CPUs since ~2008): host1x/vic.cpp uses SSE4.1/SSSE3 intrinsics
+        add_compile_options(-mcx16 -msse4.1)
+    endif()
+else()
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-fwrapv> $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti> -w)
+    if (ARCHITECTURE_x86_64)
+        add_compile_options(-mcx16 -msse4.1)
+    endif()
+endif()
+
+function(create_target_directory_groups target_name)
+endfunction()
+
+# ------------------------------------------------------------------ dependencies (from source)
+include(FetchContent)
+set(FETCHCONTENT_QUIET OFF)
+
+function(b3_fetch name repo tag)
+    FetchContent_Declare(${name} GIT_REPOSITORY "https://github.com/${repo}.git" GIT_TAG "${tag}" ${ARGN})
+endfunction()
+
+# Boost: official CMake source release
+set(BOOST_INCLUDE_LIBRARIES algorithm icl pool container heap asio filesystem context crc variant pfr)
+set(BOOST_CONTEXT_IMPLEMENTATION winfib CACHE STRING "" FORCE)
+FetchContent_Declare(Boost
+    URL https://github.com/boostorg/boost/releases/download/boost-1.88.0/boost-1.88.0-cmake.tar.xz
+    DOWNLOAD_EXTRACT_TIMESTAMP ON EXCLUDE_FROM_ALL)
+set(BOOST_NO_HEADERS ON)
+
+set(LZ4_BUILD_CLI OFF CACHE BOOL "" FORCE)
+set(LZ4_BUILD_LEGACY_LZ4C OFF CACHE BOOL "" FORCE)
+b3_fetch(lz4 lz4/lz4 v1.11.0 GIT_SHALLOW ON SOURCE_SUBDIR build/cmake EXCLUDE_FROM_ALL)
+set(ZSTD_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+b3_fetch(zstd facebook/zstd 33618c8 SOURCE_SUBDIR build/cmake EXCLUDE_FROM_ALL)
+b3_fetch(xbyak herumi/xbyak v7.40.1 GIT_SHALLOW ON EXCLUDE_FROM_ALL)
+b3_fetch(zbic kinnay/zbic 11b08f2712264bbed731545085cbd9702096ceb7)
+set(SPIRV_WERROR OFF CACHE BOOL "" FORCE)
+b3_fetch(SPIRV-Headers KhronosGroup/SPIRV-Headers vulkan-sdk-1.4.341.0 GIT_SHALLOW ON EXCLUDE_FROM_ALL OVERRIDE_FIND_PACKAGE)
+set(SIRIT_USE_SYSTEM_SPIRV_HEADERS ON CACHE BOOL "" FORCE)
+b3_fetch(sirit eden-emulator/sirit v1.0.5 GIT_SHALLOW ON EXCLUDE_FROM_ALL)
+b3_fetch(VulkanHeaders KhronosGroup/Vulkan-Headers v1.4.345 GIT_SHALLOW ON EXCLUDE_FROM_ALL OVERRIDE_FIND_PACKAGE)
+set(UPDATE_DEPS OFF CACHE BOOL "" FORCE)
+b3_fetch(VulkanUtilityLibraries KhronosGroup/Vulkan-Utility-Libraries v1.4.345 GIT_SHALLOW ON EXCLUDE_FROM_ALL)
+b3_fetch(VulkanMemoryAllocator GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator v3.3.0 GIT_SHALLOW ON EXCLUDE_FROM_ALL)
+# Cutscene video (NVDEC) is decoded on the CPU by FFmpeg 8.x. Put a development package at B3_FFMPEG_DIR
+# (include/, lib/ and bin/ with avcodec and avutil; see README); without one the decoder is a stub
+# and cutscenes stay black.
+set(B3_FFMPEG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../work/ffmpeg/sdk" CACHE PATH "FFmpeg 8.x development files")
+if (EXISTS "${B3_FFMPEG_DIR}/include/libavcodec/avcodec.h")
+    set(B3_FFMPEG ON)
+    message(STATUS "FFmpeg video decoder: ${B3_FFMPEG_DIR}")
+else()
+    set(B3_FFMPEG OFF)
+    message(STATUS "FFmpeg video decoder: stub (no FFmpeg at ${B3_FFMPEG_DIR})")
+    FetchContent_Declare(FFmpegHeaders
+        URL https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n8.1.4.tar.gz DOWNLOAD_EXTRACT_TIMESTAMP ON)
+endif()
+
+FetchContent_MakeAvailable(Boost lz4 zstd xbyak SPIRV-Headers sirit VulkanHeaders VulkanUtilityLibraries
+                           VulkanMemoryAllocator)
+FetchContent_GetProperties(zbic)
+if (NOT zbic_POPULATED)
+    FetchContent_Populate(zbic)
+endif()
+if (NOT B3_FFMPEG)
+    FetchContent_GetProperties(FFmpegHeaders)
+    if (NOT ffmpegheaders_POPULATED)
+        FetchContent_Populate(FFmpegHeaders)
+    endif()
+endif()
+
+if (NOT TARGET lz4::lz4)
+    add_library(lz4::lz4 ALIAS lz4_static)
+endif()
+if (NOT TARGET zstd::zstd)
+    add_library(zstd::zstd ALIAS libzstd_static)
+endif()
+if (NOT TARGET xbyak::xbyak)
+    add_library(xbyak::xbyak ALIAS xbyak)
+endif()
+if (NOT TARGET sirit::sirit)
+    add_library(sirit::sirit ALIAS sirit)
+endif()
+
+add_library(zbic INTERFACE)
+target_include_directories(zbic INTERFACE ${zbic_SOURCE_DIR}/src)
+add_library(zbic::zbic ALIAS zbic)
+
+if (B3_FFMPEG)
+    set(FFmpeg_INCLUDE_DIR "${B3_FFMPEG_DIR}/include")
+    if (WIN32)
+        set(FFmpeg_LIBRARIES "${B3_FFMPEG_DIR}/lib/avcodec.lib;${B3_FFMPEG_DIR}/lib/avutil.lib")
+        file(GLOB B3_FFMPEG_DLLS "${B3_FFMPEG_DIR}/bin/avcodec-*.dll" "${B3_FFMPEG_DIR}/bin/avutil-*.dll"
+                                 "${B3_FFMPEG_DIR}/bin/swresample-*.dll")
+        file(COPY ${B3_FFMPEG_DLLS} DESTINATION "${CMAKE_CURRENT_BINARY_DIR}") # next to b3gpu.dll
+    else()
+        set(FFmpeg_LIBRARIES "-L${B3_FFMPEG_DIR}/lib;avcodec;avutil")
+    endif()
+else()
+    # Headers only: libavutil/avconfig.h is normally generated by FFmpeg's configure
+    set(B3_FFMPEG_GEN "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg_gen")
+    file(WRITE "${B3_FFMPEG_GEN}/libavutil/avconfig.h"
+         "#ifndef AVUTIL_AVCONFIG_H\n#define AVUTIL_AVCONFIG_H\n#define AV_HAVE_BIGENDIAN 0\n#define AV_HAVE_FAST_UNALIGNED 1\n#endif\n")
+    set(FFmpeg_INCLUDE_DIR "${B3_FFMPEG_GEN};${ffmpegheaders_SOURCE_DIR}")
+    set(FFmpeg_LIBRARIES "")
+endif()
+set(FFmpeg_LDFLAGS "")
+
+# Empty stand-ins for dependencies these libraries link but do not use
+foreach(t OpenSSL::SSL hydro::carbon jacinth::jacinth dynarmic::dynarmic)
+    string(REPLACE "::" "_" n "b3_stub_${t}")
+    add_library(${n} INTERFACE)
+    add_library(${t} ALIAS ${n})
+endforeach()
+
+# In-tree externals used by video_core / common
+add_library(stb "${EDEN_ROOT}/externals/stb/stb_dxt.cpp")
+target_include_directories(stb PUBLIC "${EDEN_ROOT}/externals/stb")
+add_library(stb::headers ALIAS stb)
+add_library(bc_decoder "${EDEN_ROOT}/externals/bc_decoder/bc_decoder.cpp")
+target_include_directories(bc_decoder PUBLIC "${EDEN_ROOT}/externals/bc_decoder")
+if (WIN32)
+    add_library(demangle "${EDEN_ROOT}/externals/demangle/ItaniumDemangle.cpp")
+    target_include_directories(demangle PUBLIC "${EDEN_ROOT}/externals/demangle")
+    add_library(LLVM::Demangle ALIAS demangle)
+endif()
+
+# ------------------------------------------------------------------ Eden libraries
+include_directories("${EDEN_ROOT}/src")
+add_subdirectory("${EDEN_ROOT}/src/common" common)
+add_subdirectory("${EDEN_ROOT}/src/shader_recompiler" shader_recompiler)
+add_subdirectory("${EDEN_ROOT}/src/video_core" video_core)
+
+# common: drop networking (the only user of OpenSSL)
+get_target_property(b3_common_src common SOURCES)
+list(FILTER b3_common_src EXCLUDE REGEX "(^|/)net/net\\.(cpp|h)$")
+set_property(TARGET common PROPERTY SOURCES ${b3_common_src})
+
+# video_core: without FFmpeg, replace the FFmpeg-backed decoder with the stub
+get_target_property(b3_vc_src video_core SOURCES)
+if (NOT B3_FFMPEG)
+    list(FILTER b3_vc_src EXCLUDE REGEX "(^|/)host1x/ffmpeg\\.cpp$")
+    list(APPEND b3_vc_src "${CMAKE_CURRENT_SOURCE_DIR}/ffmpeg_stub.cpp")
+endif()
+
+# video_core: build patched copies of a few Eden files (the originals stay untouched).
+# b3_patch(<path under src/> <reason> COUNT OLD NEW [COUNT OLD NEW ...]): each OLD must occur exactly
+# COUNT times, otherwise configuring fails, so a change upstream cannot slip past a patch unnoticed.
+function(b3_patch rel reason)
+    set(src "${EDEN_ROOT}/src/${rel}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${src}")
+    file(READ "${src}" text)
+    # ARGV<n>, not ARGN: the C++ text contains semicolons, which would split a list
+    set(i 2)
+    while (i LESS ARGC)
+        math(EXPR j "${i} + 1")
+        math(EXPR k "${i} + 2")
+        set(count "${ARGV${i}}")
+        set(old "${ARGV${j}}")
+        set(new "${ARGV${k}}")
+        string(LENGTH "${text}" before)
+        string(REPLACE "${old}" "" stripped "${text}")
+        string(LENGTH "${stripped}" after)
+        string(LENGTH "${old}" len)
+        math(EXPR found "(${before} - ${after}) / ${len}")
+        if (NOT found EQUAL count)
+            message(FATAL_ERROR "Eden's ${rel} changed (${reason}): expected ${count} match(es), found ${found} of:\n${old}")
+        endif()
+        string(REPLACE "${old}" "${new}" text "${text}")
+        math(EXPR i "${i} + 3")
+    endwhile()
+    get_filename_component(name "${rel}" NAME)
+    set(out "${CMAKE_CURRENT_BINARY_DIR}/b3_patched/b3_${name}")
+    file(WRITE "${out}.tmp" "// Generated from Eden's ${rel} by runtime/eden/CMakeLists.txt: ${reason}\n${text}")
+    configure_file("${out}.tmp" "${out}" COPYONLY) # rewrites only on change, so no needless rebuilds
+    get_target_property(srcs video_core SOURCES)
+    string(REPLACE "." "\\." rx "${rel}")
+    string(REGEX REPLACE "^video_core/" "" rx "${rx}")
+    list(FILTER srcs EXCLUDE REGEX "(^|/)${rx}$")
+    list(APPEND srcs "${out}")
+    set_property(TARGET video_core PROPERTY SOURCES ${srcs})
+endfunction()
+set_property(TARGET video_core PROPERTY SOURCES ${b3_vc_src})
+
+# End the process as soon as the GPU device is lost: upstream logs, sleeps 15 s and meanwhile other
+# threads keep submitting to the broken device, which has taken a whole PC down.
+# VK_KHR_shader_quad_control requires VK_KHR_shader_maximal_reconvergence, which Eden never enables
+# (validation: VUID-vkCreateDevice-ppEnabledExtensionNames-01387); leave it off instead.
+b3_patch(video_core/vulkan_common/vulkan_device.cpp "device loss exits; no quad_control"
+    1 [==[std::this_thread::sleep_for(std::chrono::seconds{15});]==]
+      [==[std::fputs("[gpu] device lost, exiting", stderr); std::fputc(10, stderr); std::fflush(stderr); std::_Exit(3);]==]
+    1 [==[#include "video_core/vulkan_common/vulkan_device.h"]==]
+      [==[#include <cstdio>
+#include <cstdlib>
+#include "video_core/vulkan_common/vulkan_device.h"]==]
+    1 [==[    extensions.shader_quad_control = features.shader_quad_control.shaderQuadControl;
+    RemoveExtensionFeatureIfUnsuitable(extensions.shader_quad_control, features.shader_quad_control,
+                                       VK_KHR_SHADER_QUAD_CONTROL_EXTENSION_NAME);]==]
+      [==[    RemoveExtensionFeature(extensions.shader_quad_control, features.shader_quad_control,
+                           VK_KHR_SHADER_QUAD_CONTROL_EXTENSION_NAME); // b3: needs maximal_reconvergence]==])
+
+# Occlusion queries may only begin inside the render pass they end in (VUID-vkCmdEndQuery-None-07007).
+# Outside a pass nothing is drawn, so wait: the next draw enables the counter again.
+b3_patch(video_core/renderer_vulkan/vk_query_cache.cpp "no occlusion query begun outside a render pass"
+    1 [==[    void StartCounter() override {
+        if (has_started) {
+            return;
+        }
+
+        ReserveHostQuery();]==]
+      [==[    void StartCounter() override {
+        if (has_started || !scheduler.IsRenderPassActive()) { // b3
+            return;
+        }
+
+        ReserveHostQuery();]==])
+
+# With VK_EXT_vertex_input_dynamic_state the strides come from vkCmdSetVertexInputEXT, and those pipelines
+# have no dynamic binding stride; passing strides here as well is invalid (VUID-vkCmdDraw-None-08608).
+b3_patch(video_core/renderer_vulkan/vk_buffer_cache.cpp "no vertex strides with dynamic vertex input"
+    1 [==[#include "video_core/renderer_vulkan/vk_buffer_cache.h"]==]
+      [==[#include "video_core/renderer_vulkan/vk_buffer_cache.h"
+#include "common/settings.h"
+namespace { bool B3StridesFromVertexInput(const Vulkan::Device& d) { return d.IsExtVertexInputDynamicStateSupported() && Settings::values.vertex_input_dynamic_state.GetValue(); } }]==]
+    1 [==[        scheduler.Record([index, buffer, offset, size, stride](vk::CommandBuffer cmdbuf) {]==]
+      [==[        scheduler.Record([index, buffer, offset, size, stride, no_stride = B3StridesFromVertexInput(device)](vk::CommandBuffer cmdbuf) {]==]
+    1 [==[cmdbuf.BindVertexBuffers2EXT(index, 1, &buffer, &vk_offset, &vk_size, &vk_stride);]==]
+      [==[cmdbuf.BindVertexBuffers2EXT(index, 1, &buffer, &vk_offset, &vk_size, no_stride ? nullptr : &vk_stride);]==]
+    1 [==[        scheduler.Record([bindings_ = std::move(bindings), buffer_handles_ = std::move(buffer_handles), binding_count](vk::CommandBuffer cmdbuf) {
+            cmdbuf.BindVertexBuffers2EXT(bindings_.min_index, binding_count, buffer_handles_.data(), bindings_.offsets.data(), bindings_.sizes.data(), bindings_.strides.data());]==]
+      [==[        scheduler.Record([bindings_ = std::move(bindings), buffer_handles_ = std::move(buffer_handles), binding_count, no_stride = B3StridesFromVertexInput(device)](vk::CommandBuffer cmdbuf) {
+            cmdbuf.BindVertexBuffers2EXT(bindings_.min_index, binding_count, buffer_handles_.data(), bindings_.offsets.data(), bindings_.sizes.data(), no_stride ? nullptr : bindings_.strides.data());]==])
+
+# One stencil-export shader was created even where VK_EXT_shader_stencil_export is not enabled (NVIDIA);
+# its users already check, so build it only when supported, like its siblings.
+b3_patch(video_core/renderer_vulkan/blit_image.cpp "stencil-export shader only when supported"
+    1 [==[      convert_msaa_to_non_msaa_depth_stencil_frag(
+          BuildShader(device, CONVERT_MSAA_TO_NON_MSAA_DEPTH_STENCIL_FRAG_SPV)),]==]
+      [==[      convert_msaa_to_non_msaa_depth_stencil_frag(
+          device.IsExtShaderStencilExportSupported() // b3
+              ? BuildShader(device, CONVERT_MSAA_TO_NON_MSAA_DEPTH_STENCIL_FRAG_SPV)
+              : vk::ShaderModule{}),]==])
+
+# Barriers around image uploads and copies left out the early fragment test stage, so a following
+# depth clear or test was not ordered after the layout change (sync validation: WRITE_AFTER_WRITE).
+b3_patch(video_core/renderer_vulkan/vk_texture_cache.cpp "complete upload/copy barriers"
+    1 [==[    cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |]==]
+      [==[    cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |]==]
+    1 [==[            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |]==]
+      [==[            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |]==]
+    2 [==[VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |]==]
+      [==[VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |]==]
+    # A copy source goes back to GENERAL with no destination access, so the attachment writes that
+    # follow are not ordered after that layout change (sync validation: WRITE_AFTER_WRITE on clear/store).
+    2 [==[                .srcAccessMask = 0,
+                .dstAccessMask = 0,
+                .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,]==]
+      [==[                .srcAccessMask = 0,
+                .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, // b3
+                .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,]==]
+    1 [==[                        .srcAccessMask = 0,
+                        .dstAccessMask = 0,
+                        .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,]==]
+      [==[                        .srcAccessMask = 0,
+                        .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, // b3
+                        .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,]==])
+
+
+# ------------------------------------------------------------------ b3gpu
+# One shared library with the GPU emulation and Eden's nvdrv and nvnflinger services. Those service
+# sources are compiled unmodified; the few other core/ headers they include come from shim/.
+set(SVC "${EDEN_ROOT}/src/core/hle/service")
+file(GLOB B3_NVDRV CONFIGURE_DEPENDS ${SVC}/nvdrv/core/*.cpp ${SVC}/nvdrv/devices/*.cpp)
+file(GLOB B3_FLINGER CONFIGURE_DEPENDS ${SVC}/nvnflinger/*.cpp ${SVC}/nvnflinger/ui/*.cpp)
+list(FILTER B3_FLINGER EXCLUDE REGEX "(hos_binder_driver|nvnflinger)\\.cpp$")
+if (NOT WIN32)
+    message(FATAL_ERROR "b3gpu has no window backend for this platform yet (glue/window_win32.cpp is the only one)")
+endif()
+add_library(b3gpu SHARED glue/host.cpp glue/services.cpp glue/window_win32.cpp glue/vma.cpp
+            ${SVC}/nvdrv/nvdrv.cpp ${B3_NVDRV} ${B3_FLINGER})
+target_compile_definitions(b3gpu PRIVATE B3GPU_BUILD)
+target_include_directories(b3gpu BEFORE PRIVATE shim glue "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(b3gpu PRIVATE video_core shader_recompiler common user32)
+if (MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    # 128-bit division helpers, which the MSVC runtime does not have
+    execute_process(COMMAND ${CMAKE_CXX_COMPILER} /clang:--print-resource-dir OUTPUT_VARIABLE B3_CLANG_RES OUTPUT_STRIP_TRAILING_WHITESPACE)
+    file(TO_CMAKE_PATH "${B3_CLANG_RES}" B3_CLANG_RES)
+    target_link_libraries(b3gpu PRIVATE "${B3_CLANG_RES}/lib/windows/clang_rt.builtins-x86_64.lib")
+endif()

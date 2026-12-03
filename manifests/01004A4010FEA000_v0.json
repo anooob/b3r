@@ -1,0 +1,55 @@
+{
+  "title": "Bayonetta 3",
+  "title_id": "01004A4010FEA000",
+  "version": 0,
+  "key_generation": 11,
+  "notes": "Hashes come from the game's own content meta (cnmt). The Meta NCA is not pinned: dump/convert tools may rebuild it, so its hash differs between otherwise identical dumps.",
+  "contents": [
+    {
+      "type": "Program",
+      "id": "a6756c3a10b2d292d2d9b062cd4807d7",
+      "size": 14843166720,
+      "sha256": "a6756c3a10b2d292d2d9b062cd4807d78511075ef01274c886d3272d9b87fe14"
+    },
+    {
+      "type": "Control",
+      "id": "a8cfd692aa4f8ad602032c25c5da0746",
+      "size": 549888,
+      "sha256": "a8cfd692aa4f8ad602032c25c5da074664f82e9452d3ea57c770ca7aa2372963"
+    },
+    {
+      "type": "LegalInformation",
+      "id": "ba3aef0273318f729294e8fe79b2ed1a",
+      "size": 274944,
+      "sha256": "ba3aef0273318f729294e8fe79b2ed1a1338bfce89f217dc085aa2c2fc55a72a"
+    },
+    {
+      "type": "Meta",
+      "id": "ce23222490c31360a2c9475f4a2eaba2",
+      "size": 3584,
+      "sha256": null
+    }
+  ],
+  "exefs": {
+    "main": {
+      "sha256": "3fc15240291ea232ed350d73b6ad9cda25dea8e7f789f424e8612cd40711bfce",
+      "build_id": "4104F9C7041985F4D2E30ED06CC8288643E71149000000000000000000000000"
+    },
+    "main.npdm": {
+      "sha256": "125fdd95a4c1c7bffa30fb683931ba9f470426599028fc679315fe19a07e18c6",
+      "build_id": null
+    },
+    "rtld": {
+      "sha256": "8e08c8cf2e4d6b39d69643af10ce765d39c06860878224c68f8cafc45a2636aa",
+      "build_id": "567CDD4C5251494C5CD70822E3CCC740C190C2B2000000000000000000000000"
+    },
+    "sdk": {
+      "sha256": "2a89fa1c0e677710e89ed29b578162affef530a0c9b8c93cda15d50a57a20d28",
+      "build_id": "357EFC198E728CB5D55265AFF304F03CFC9CC0E3000000000000000000000000"
+    },
+    "subsdk0": {
+      "sha256": "f38d30e8241ee208cbf3090f44613e328af517ad199eb5985619416bb2cbcb55",
+      "build_id": "A8CB97803F7F442A3B6CCE1C7CD4EE4A78B7DEF3000000000000000000000000"
+    }
+  }
+}

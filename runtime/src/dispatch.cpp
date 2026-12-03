@@ -1,0 +1,205 @@
+// Guest-address -> recompiled function lookup, logging and crash reporting.
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <format>
+#include <mutex>
+#include <vector>
+
+#include "fiber.hpp"
+#include "kernel.hpp"
+#include "memory.hpp"
+#include "runtime.hpp"
+
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <csignal>
+#include <ucontext.h>
+#endif
+
+extern "C" {
+typedef struct {
+    const char* name;
+    uint64_t base;
+    const uint64_t* addrs;
+    b3_fn const* ptrs;
+    const uint64_t* count;
+} B3Module;
+extern const B3Module b3_modules[];
+extern const int b3_module_count;
+}
+
+namespace rt {
+
+bool g_trace = false, g_trace_bt = false;
+static std::mutex g_log_mtx;
+static std::vector<std::pair<uint64_t, b3_fn>> g_fns;
+
+void log(const char* fmt, ...) {
+    std::lock_guard g(g_log_mtx);
+    va_list ap;
+    va_start(ap, fmt);
+    std::vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    std::fputc('\n', stderr);
+    std::fflush(stderr);
+}
+
+std::string describe(uint64_t addr) {
+    const B3Module* best = nullptr;
+    for (int i = 0; i < b3_module_count; i++)
+        if (b3_modules[i].base <= addr && (!best || b3_modules[i].base > best->base)) best = &b3_modules[i];
+    if (!best) return std::format("0x{:X}", addr);
+    return std::format("{}+0x{:X}", best->name, addr - best->base);
+}
+
+// Frame records: x29 points at {previous x29, return address}
+std::string backtrace(CPU* c) {
+    std::string s;
+    uint64_t fp = c->x[29];
+    for (int i = 0; i < 24 && fp && !(fp & 7) && memory().query(fp).state != kFree; i++) {
+        uint64_t next = memory().read64(fp), ret = memory().read64(fp + 8);
+        s += " " + describe(ret);
+        if (next <= fp) break;
+        fp = next;
+    }
+    return s;
+}
+
+void dump_cpu(CPU* c) {
+    if (!c) return;
+    std::lock_guard g(g_log_mtx);
+    std::fprintf(stderr, "  last function entered: %s (0x%llx)\n", describe(c->dbg_fn).c_str(), (unsigned long long)c->dbg_fn);
+    for (int i = 0; i < 31; i += 4) {
+        std::fprintf(stderr, "  ");
+        for (int k = i; k < i + 4 && k < 31; k++) std::fprintf(stderr, "x%-2d=%016llx ", k, (unsigned long long)c->x[k]);
+        std::fprintf(stderr, "\n");
+    }
+    std::fprintf(stderr, "  sp=%016llx lr=%s nzcv=%d%d%d%d tpidrro=%llx\n", (unsigned long long)c->sp,
+                 describe(c->x[30]).c_str(), c->n, c->z, c->c, c->v_, (unsigned long long)c->tpidrro);
+    std::fprintf(stderr, "  backtrace:%s\n", backtrace(c).c_str());
+    std::fflush(stderr);
+}
+
+void fatal(CPU* c, const char* fmt, ...) {
+    {
+        std::lock_guard g(g_log_mtx);
+        va_list ap;
+        va_start(ap, fmt);
+        std::fprintf(stderr, "\nFATAL: ");
+        std::vfprintf(stderr, fmt, ap);
+        std::fprintf(stderr, "\n");
+        va_end(ap);
+    }
+    dump_cpu(c);
+    std::fflush(stderr);
+    std::_Exit(1);
+}
+
+void init_dispatch() {
+    for (int i = 0; i < b3_module_count; i++) {
+        const B3Module& m = b3_modules[i];
+        for (uint64_t k = 0; k < *m.count; k++) g_fns.emplace_back(m.addrs[k], m.ptrs[k]);
+    }
+    std::sort(g_fns.begin(), g_fns.end(), [](auto& a, auto& b) { return a.first < b.first; });
+    for (auto& [addr, fn] : g_fns)
+        if (is_fiber_dispatch(addr)) {
+            fn = fiber_dispatch;
+            log("[rt] fiber switch function at %s replaced", describe(addr).c_str());
+        }
+    log("[rt] %zu recompiled functions in %d modules", g_fns.size(), b3_module_count);
+}
+
+b3_fn lookup(uint64_t addr) {
+    auto it = std::lower_bound(g_fns.begin(), g_fns.end(), addr, [](auto& e, uint64_t a) { return e.first < a; });
+    return (it != g_fns.end() && it->first == addr) ? it->second : nullptr;
+}
+
+#ifdef _WIN32
+static LONG WINAPI crash_filter(EXCEPTION_POINTERS* ep) {
+    auto* er = ep->ExceptionRecord;
+    uint64_t fault = er->NumberParameters >= 2 ? er->ExceptionInformation[1] : 0;
+    uint8_t* base = memory().base();
+    CPU* c = current_cpu();
+    if (fault >= (uint64_t)base && fault < (uint64_t)base + kAddressSpaceSize)
+        fatal(c, "host exception 0x%lx: guest memory access at 0x%llx (%s) is not mapped", er->ExceptionCode,
+              (unsigned long long)(fault - (uint64_t)base), er->ExceptionInformation[0] ? "write" : "read");
+    fatal(c, "host exception 0x%lx at host address %p (fault address %p)", er->ExceptionCode, er->ExceptionAddress, (void*)fault);
+}
+// Runs before any other handler: guest writes to GPU-cached pages are resolved and retried.
+static LONG WINAPI write_fault_handler(EXCEPTION_POINTERS* ep) {
+    auto* er = ep->ExceptionRecord;
+    if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2) return EXCEPTION_CONTINUE_SEARCH;
+    uint64_t fault = er->ExceptionInformation[1], base = (uint64_t)memory().base();
+    if (fault < base || fault >= base + kAddressSpaceSize) return EXCEPTION_CONTINUE_SEARCH;
+    return memory().handle_fault(fault - base, er->ExceptionInformation[0] == 1) ? EXCEPTION_CONTINUE_EXECUTION
+                                                                                 : EXCEPTION_CONTINUE_SEARCH;
+}
+void install_crash_handler() {
+    AddVectoredExceptionHandler(1, write_fault_handler);
+    SetUnhandledExceptionFilter(crash_filter);
+}
+#else
+static void on_signal(int sig, siginfo_t* si, void* uc) {
+    uint64_t fault = (uint64_t)si->si_addr, base = (uint64_t)memory().base();
+    if (sig == SIGSEGV && fault >= base && fault < base + kAddressSpaceSize) {
+        bool write = ((ucontext_t*)uc)->uc_mcontext.gregs[REG_ERR] & 2;
+        if (memory().handle_fault(fault - base, write)) return;
+    }
+    if (fault >= base && fault < base + kAddressSpaceSize)
+        fatal(current_cpu(), "signal %d: guest memory access at 0x%llx is not mapped", sig, (unsigned long long)(fault - base));
+    fatal(current_cpu(), "signal %d at %p", sig, si->si_addr);
+}
+void install_crash_handler() {
+    struct sigaction sa = {};
+    sa.sa_sigaction = on_signal;
+    sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+    sigaction(SIGSEGV, &sa, nullptr);
+    sigaction(SIGBUS, &sa, nullptr);
+    sigaction(SIGILL, &sa, nullptr);
+    sigaction(SIGFPE, &sa, nullptr);
+}
+#endif
+
+}  // namespace rt
+
+// ---- ABI entry points used by recompiled code ----
+extern "C" {
+void rt_call(CPU* c, uint64_t target) {
+    b3_fn f = rt::lookup(target);
+    if (!f) {
+        uint32_t w = target < rt::kAddressSpaceSize ? rt::memory().read32(target) : 0;
+        if (w == 0 || w == 0xE7FFDEFE || (w & 0xFFE0001F) == 0xD4200000)
+            rt::fatal(c, "game aborted: execution reached a trap/padding word (0x%08x) at %s, right after a call that "
+                         "does not return (the game's own panic path after a failed check)",
+                      w, rt::describe(target).c_str());
+        rt::fatal(c, "call to 0x%llx (%s): no recompiled function there", (unsigned long long)target, rt::describe(target).c_str());
+    }
+    f(c);
+}
+void rt_dispatch(CPU* c, uint64_t target) { rt_call(c, target); }
+// Checking builds only: a call came back with different callee-saved registers.
+void rt_check_failed(CPU* c, const uint64_t* s, uint64_t target, uint64_t ret) {
+    static std::atomic<int> count{0};
+    if (count++ >= 40) return;
+    std::string d;
+    for (int i = 0; i < 11; i++)
+        if (s[i] != c->x[19 + i]) d += std::format(" x{}: {:x} -> {:x}", 19 + i, s[i], c->x[19 + i]);
+    if (s[11] != c->sp) d += std::format(" sp: {:x} -> {:x}", s[11], c->sp);
+    rt::log("[check] call to %s returned to %s with%s", rt::describe(target).c_str(), rt::describe(ret).c_str(), d.c_str());
+}
+void rt_unimpl(CPU* c, uint64_t pc, uint32_t insn) {
+    rt::fatal(c, "unsupported instruction 0x%08x at %s", insn, rt::describe(pc).c_str());
+}
+void rt_brk(CPU* c, uint32_t imm, uint64_t pc) { rt::fatal(c, "guest trap (brk #0x%x) at %s", imm, rt::describe(pc).c_str()); }
+uint64_t rt_sysreg_read(CPU* c, uint32_t key, uint64_t pc) {
+    if (key == 0x5801) return 0x84448004;  // CTR_EL0 of the Cortex-A57: 64-byte cache lines
+    rt::fatal(c, "read of unknown system register 0x%x at %s", key, rt::describe(pc).c_str());
+}
+void rt_sysreg_write(CPU* c, uint32_t key, uint64_t v, uint64_t pc) {
+    rt::fatal(c, "write of unknown system register 0x%x at %s", key, rt::describe(pc).c_str());
+}
+}

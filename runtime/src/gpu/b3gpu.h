@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// C interface between the runtime and the GPU library (b3gpu), which contains Eden's GPU
+// emulation and its nvdrv / nvnflinger services. Neither side sees the other's headers.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef _WIN32
+#ifdef B3GPU_BUILD
+#define B3GPU_API __declspec(dllexport)
+#else
+#define B3GPU_API __declspec(dllimport)
+#endif
+#else
+#define B3GPU_API __attribute__((visibility("default")))
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Services the runtime provides. All callbacks may be called from any thread.
+typedef struct {
+    uint8_t* guest_base;  // guest address A is at guest_base + A (may be write-protected)
+    uint8_t* phys_base;   // always-writable view of the first 8 GiB
+    const char* data_dir;  // writable folder for shader caches and logs
+    uint64_t program_id;
+    uint8_t* (*phys_ptr)(uint64_t addr);  // null if not mapped
+    void (*mark_cached)(uint64_t addr, uint64_t size, int cached);
+    void (*collect_lifted)(void (*f)(void* user, uint64_t page), void* user);
+    void* (*event_create)(void);
+    void (*event_destroy)(void* ev);
+    void (*event_signal)(void* ev);
+    void (*event_clear)(void* ev);
+    void (*log)(const char* msg);
+    void (*quit)(void);  // the window was closed
+} B3GpuHost;
+
+// Creates the window, the renderer and the services. Returns 0 on failure.
+B3GPU_API int b3gpu_init(const B3GpuHost* host);
+// The guest is about to write to a page that was marked as cached.
+B3GPU_API void b3gpu_guest_write(uint64_t page);
+
+// nvdrv: results are NvResult values. Events are the handles made by event_create.
+B3GPU_API void b3gpu_nv_initialize(void);
+B3GPU_API int32_t b3gpu_nv_open(const char* path);  // -1 if the device is unknown
+B3GPU_API uint32_t b3gpu_nv_close(int32_t fd);
+// kind 1, 2 (in2 used) or 3 (out2 used), as in Ioctl / Ioctl2 / Ioctl3.
+B3GPU_API uint32_t b3gpu_nv_ioctl(int kind, int32_t fd, uint32_t cmd, const uint8_t* in, size_t in_size,
+                                  const uint8_t* in2, size_t in2_size, uint8_t* out, size_t out_size, uint8_t* out2,
+                                  size_t out2_size);
+B3GPU_API uint32_t b3gpu_nv_query_event(int32_t fd, uint32_t event_id, void** event);
+
+// vi / binder
+B3GPU_API uint64_t b3gpu_vi_create_layer(void);
+B3GPU_API int b3gpu_vi_destroy_layer(uint64_t layer);
+// Adds the layer to the display and returns its producer binder id (0 if there is no such layer).
+B3GPU_API int32_t b3gpu_vi_open_layer(uint64_t layer);
+B3GPU_API int b3gpu_vi_close_layer(uint64_t layer);
+B3GPU_API int b3gpu_vi_set_layer_visible(uint64_t layer, int visible);
+B3GPU_API int b3gpu_vi_set_layer_z(uint64_t layer, int32_t z);
+B3GPU_API void b3gpu_vi_link_vsync(void* event);  // event is signalled at 60 Hz
+B3GPU_API void b3gpu_binder_transact(int32_t id, uint32_t code, const uint8_t* in, size_t in_size, uint8_t* out,
+                                     size_t out_size, uint32_t flags);
+B3GPU_API void b3gpu_binder_adjust_refcount(int32_t id, int32_t delta, int32_t type);
+B3GPU_API void* b3gpu_binder_native_handle(int32_t id, uint32_t type);  // null if none
+
+#ifdef __cplusplus
+}
+#endif

@@ -1,0 +1,23 @@
+# Never commit game data, keys, or anything derived from them.
+bayonetta 3/
+work/
+*.nsp
+*.xci
+*.nca
+*.nso
+*.npdm
+*.keys
+*.image.bin
+
+# Third-party tools the user downloads (hactoolnet, hactool)
+bin/
+
+# Build output
+recomp/build/
+
+# Fetched upstream sources (Eden, GPL-3.0); ported pieces live in runtime/
+third_party/eden/
+runtime/eden/externals
+
+__pycache__/
+*.pyc
