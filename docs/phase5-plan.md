@@ -101,7 +101,8 @@ Source: Eden (`git.eden-emu.dev/eden-emu/eden`, GPL-3.0), shallow clone in
   `use_asynchronous_shaders` (off). Decoupling game speed from frame rate would need a game patch.
 - **Controllers:** SDL3 gamepads (`runtime/src/input.cpp`, 2026-12-04), all merged into player 1 and mapped
   by position; keyboard by scancode while the window has the focus. Replaced the XInput + raw-HID
-  DualSense code of 2026-12-03. A DualSense was detected; buttons not yet re-checked with `B3_INPUT_LOG=1`.
+  DualSense code of 2026-12-03. Checked 2026-12-04 with `B3_INPUT_LOG=1` (DualSense and keyboard): every button,
+  the d-pad and both sticks over their full range; resize, minimise and fullscreen (F11, Alt+Enter) on Vulkan.
 - **Linux:** the window and input code is portable (SDL3, X11 or Wayland handles to Vulkan); the rest is untested.
 
 ## Licensing notes
