@@ -102,6 +102,19 @@ python tools/build_eden.py
 python tools/build_port.py
 ```
 ```powershell
+work/port/build/b3launcher
+```
+
+**Launcher:** `b3launcher` (next to `b3port`) sets the display and graphics options, then starts the game with **Play**. It saves them to `work/port/settings.ini`. `b3port` reads that file at start-up, so starting `b3port` directly uses the same settings (`--settings <file>` picks another file):
+- **Display mode:** windowed (with a window size), borderless window (fullscreen at the desktop resolution) or exclusive fullscreen (a resolution and refresh rate from the monitor's list). With several monitors, you can pick which one. In game, F11 or Alt+Enter switches between a window and fullscreen.
+- **Render resolution:** 0.5x to 4x of the game's own resolution (1x is the docked 1920 x 1080 output), through Eden's resolution scaling.
+- **Anti-aliasing:** off, FXAA or SMAA, applied to the finished frame.
+- **Scaling filter:** how the frame is fitted to the window: area (the default; averages pixels when shrinking, so a render resolution above the window size works as supersampling), bilinear, bicubic, Lanczos, AMD FSR or nearest neighbour.
+
+The game's output goes to `work/port/b3port.log`. The launcher hides while the game runs and closes when the game ends normally. If the game fails, the launcher comes back with the exit code and a button that opens the log. `b3launcher --play` starts the game at once with the saved settings, for a desktop shortcut.
+
+Or start the game without the launcher:
+```powershell
 work/port/build/b3port work/port/layout.txt
 ```
 
@@ -159,6 +172,7 @@ Unimplemented commands stop the run with the service name, command id and argume
 | `B3_GPU_DEBUG=1` | Vulkan validation; needs the Khronos validation layer installed, otherwise it does nothing |
 | `B3_GPU_LOG=<filter>` | Eden's log filter, for example `*:Error` |
 | `B3_TRACE=1` / `2` | Log kernel and IPC calls / also guest backtraces |
+| `B3_FULLSCREEN=1` | Start in fullscreen, whatever `settings.ini` says |
 | `B3_FPS=1` | Log the frame rate every second |
 | `B3_INPUT_LOG=1` | Log DualSense button and stick changes |
 | `B3_AUTO_PRESS=<hex mask>` | Tap buttons every 2 s in unattended runs (1 = A, 400 = Plus) |

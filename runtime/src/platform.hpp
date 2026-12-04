@@ -8,7 +8,9 @@
 namespace rt {
 
 // Starts SDL and opens the game window on the platform thread; returns once it exists. Safe to
-// call more than once. B3_FULLSCREEN=1 starts in fullscreen; F11 or Alt+Enter toggle it.
+// call more than once. The display mode, window size and monitor come from config().settings
+// (B3_FULLSCREEN=1 forces fullscreen). F11 or Alt+Enter switch between a window and fullscreen:
+// exclusive if the settings say so, borderless otherwise.
 void platform_start();
 
 // The window's native handles for the GPU library (system B3GPU_WINDOW_NONE if there is none).

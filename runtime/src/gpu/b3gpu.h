@@ -30,6 +30,18 @@ typedef struct {
     int width, height;  // drawable size in pixels
 } B3GpuWindow;
 
+// Post-process anti-aliasing on the presented frame (same order as b3::AntiAliasing).
+enum { B3GPU_AA_NONE, B3GPU_AA_FXAA, B3GPU_AA_SMAA };
+// Filter that scales the frame to the window (same order as b3::ScalingFilter).
+enum {
+    B3GPU_FILTER_AREA,
+    B3GPU_FILTER_BILINEAR,
+    B3GPU_FILTER_BICUBIC,
+    B3GPU_FILTER_LANCZOS,
+    B3GPU_FILTER_FSR,
+    B3GPU_FILTER_NEAREST
+};
+
 // Services the runtime provides. All callbacks may be called from any thread.
 typedef struct {
     uint8_t* guest_base;  // guest address A is at guest_base + A (may be write-protected)
@@ -45,6 +57,9 @@ typedef struct {
     void (*event_clear)(void* ev);
     void (*log)(const char* msg);
     B3GpuWindow window;
+    float resolution_scale;  // render resolution multiplier: 0.5, 0.75, 1, 1.5, 2, 3 or 4
+    int anti_aliasing;       // B3GPU_AA_*
+    int scaling_filter;      // B3GPU_FILTER_*
 } B3GpuHost;
 
 // Creates the renderer and the services. Returns 0 on failure.

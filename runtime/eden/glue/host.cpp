@@ -155,6 +155,39 @@ extern "C" int b3gpu_init(const B3GpuHost* host) {
     v.use_vulkan_driver_pipeline_cache.SetValue(false);
     v.memory_layout_mode.SetValue(Settings::MemoryLayout::Memory_8Gb); // 33-bit physical window
     v.nvdec_emulation.SetValue(Settings::NvdecEmulation::Cpu); // video on the CPU, never a GPU decoder
+    {
+        // Render resolution from settings.ini; applied by VideoCore::CreateGPU (UpdateRescalingInfo).
+        using R = Settings::ResolutionSetup;
+        static constexpr std::pair<float, R> scales[] = {{0.5f, R::Res1_2X}, {0.75f, R::Res3_4X}, {1.0f, R::Res1X},
+                                                         {1.5f, R::Res3_2X}, {2.0f, R::Res2X},  {3.0f, R::Res3X},
+                                                         {4.0f, R::Res4X}};
+        R setup = R::Res1X;
+        for (const auto& [scale, r] : scales) {
+            if (host->resolution_scale == scale) {
+                setup = r;
+            }
+        }
+        v.resolution_setup.SetValue(setup);
+    }
+    switch (host->anti_aliasing) { // the present pass reads it every frame
+    case B3GPU_AA_FXAA: v.anti_aliasing.SetValue(Settings::AntiAliasing::Fxaa); break;
+    case B3GPU_AA_SMAA: v.anti_aliasing.SetValue(Settings::AntiAliasing::Smaa); break;
+    default: v.anti_aliasing.SetValue(Settings::AntiAliasing::None); break;
+    }
+    {
+        // Eden's own default is nearest neighbour, which drops pixels when shrinking a supersampled frame.
+        using F = Settings::ScalingFilter;
+        F f = F::Area;
+        switch (host->scaling_filter) {
+        case B3GPU_FILTER_BILINEAR: f = F::Bilinear; break;
+        case B3GPU_FILTER_BICUBIC: f = F::Bicubic; break;
+        case B3GPU_FILTER_LANCZOS: f = F::Lanczos; break;
+        case B3GPU_FILTER_FSR: f = F::Fsr; break;
+        case B3GPU_FILTER_NEAREST: f = F::NearestNeighbor; break;
+        default: break;
+        }
+        v.scaling_filter.SetValue(f);
+    }
     if (const char* d = std::getenv("B3_GPU_DEBUG"); d && *d == '1') {
         v.renderer_debug.SetValue(true); // Vulkan validation layer, if installed
     }

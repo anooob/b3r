@@ -56,10 +56,11 @@ set(SDL_SHARED OFF CACHE BOOL "" FORCE)
 set(SDL_STATIC ON CACHE BOOL "" FORCE)
 set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
 set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
-# Unused subsystems (sound still goes through audout.cpp)
-foreach(opt SDL_AUDIO SDL_RENDER SDL_GPU SDL_CAMERA)
+# Unused subsystems (sound still goes through audout.cpp; only the launcher uses SDL_RENDER)
+foreach(opt SDL_AUDIO SDL_GPU SDL_CAMERA)
   set(${opt} OFF CACHE BOOL "" FORCE)
 endforeach()
+set(SDL_RENDER ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(SDL3)
 target_compile_options(SDL3-static PRIVATE -w)
 
@@ -85,3 +86,27 @@ else()
   set_target_properties(b3gpu PROPERTIES IMPORTED_LOCATION "${B3_EDEN_BUILD}/libb3gpu.so")
 endif()
 target_link_libraries(b3port PRIVATE b3gpu SDL3::SDL3-static)
+
+# b3launcher (launcher/launcher.cpp): edits settings.ini (display mode, render resolution) and starts
+# b3port. Dear ImGui on SDL3's renderer; the source is kept in third_party/imgui (git-ignored).
+set(B3_IMGUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/imgui")
+if(EXISTS "${B3_IMGUI_DIR}/imgui.h")
+  set(FETCHCONTENT_SOURCE_DIR_IMGUI "${B3_IMGUI_DIR}")
+endif()
+FetchContent_Declare(imgui GIT_REPOSITORY https://github.com/ocornut/imgui.git GIT_TAG v1.92.9 GIT_SHALLOW ON
+                     SOURCE_DIR "${B3_IMGUI_DIR}")
+FetchContent_MakeAvailable(imgui)
+add_executable(b3launcher WIN32
+  launcher/launcher.cpp
+  ${B3_IMGUI_DIR}/imgui.cpp
+  ${B3_IMGUI_DIR}/imgui_draw.cpp
+  ${B3_IMGUI_DIR}/imgui_tables.cpp
+  ${B3_IMGUI_DIR}/imgui_widgets.cpp
+  ${B3_IMGUI_DIR}/backends/imgui_impl_sdl3.cpp
+  ${B3_IMGUI_DIR}/backends/imgui_impl_sdlrenderer3.cpp)
+target_include_directories(b3launcher PRIVATE src ${B3_IMGUI_DIR} ${B3_IMGUI_DIR}/backends)
+target_compile_options(b3launcher PRIVATE -Wall -Wno-unused-parameter)
+if(WIN32)
+  target_compile_definitions(b3launcher PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+target_link_libraries(b3launcher PRIVATE SDL3::SDL3-static)

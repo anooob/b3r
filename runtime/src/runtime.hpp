@@ -4,6 +4,7 @@
 #include <string>
 
 #include "b3cpu.h"
+#include "settings.hpp"
 
 namespace rt {
 
@@ -30,6 +31,7 @@ struct Config {
     std::string romfs;     // romfs.bin
     std::string data_dir;  // writable: save/, sdcard/, gpu/
     uint64_t program_id = 0;
+    b3::Settings settings;  // settings.ini (display mode, render resolution)
 };
 Config& config();
 

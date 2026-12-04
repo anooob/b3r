@@ -55,9 +55,66 @@ B3GpuWindow describe(SDL_Window* w) {
     return d;
 }
 
+SDL_DisplayID pick_display(int index) {
+    int n = 0;
+    SDL_DisplayID* ids = SDL_GetDisplays(&n);
+    const SDL_DisplayID id = ids && index >= 0 && index < n ? ids[index] : SDL_GetPrimaryDisplay();
+    SDL_free(ids);
+    return id;
+}
+
+// The mode for exclusive fullscreen from the settings: the requested size and refresh rate, or the
+// closest the display offers; the desktop's mode when none is set or nothing matches.
+bool fullscreen_mode(SDL_DisplayID display, const b3::Settings& s, SDL_DisplayMode& mode) {
+    if (s.fullscreen_width > 0 && s.fullscreen_height > 0 &&
+        SDL_GetClosestFullscreenDisplayMode(display, s.fullscreen_width, s.fullscreen_height, s.fullscreen_refresh, true,
+                                            &mode))
+        return true;
+    if (const SDL_DisplayMode* d = SDL_GetDesktopDisplayMode(display)) {
+        mode = *d;
+        return true;
+    }
+    return false;
+}
+
+// Fullscreen as the settings ask (exclusive or borderless), or back to a window.
 void set_fullscreen(SDL_Window* w, bool on) {
-    SDL_SetWindowFullscreen(w, on);  // borderless at desktop resolution
+    const b3::Settings& s = config().settings;
+    if (on) {
+        SDL_DisplayMode mode{};
+        const bool exclusive = s.display_mode == b3::DisplayMode::Fullscreen &&
+                               fullscreen_mode(SDL_GetDisplayForWindow(w), s, mode);
+        // A null mode is borderless: a window covering the display at the desktop's resolution.
+        if (!SDL_SetWindowFullscreenMode(w, exclusive ? &mode : nullptr))
+            log("[platform] cannot set the fullscreen mode: %s", SDL_GetError());
+        else if (exclusive)
+            log("[platform] exclusive fullscreen %dx%d @ %g Hz", mode.w, mode.h, mode.refresh_rate);
+    }
+    SDL_SetWindowFullscreen(w, on);
+    SDL_SyncWindow(w);
     on ? SDL_HideCursor() : SDL_ShowCursor();
+}
+
+SDL_Window* create_window() {
+    const b3::Settings& s = config().settings;
+    const SDL_DisplayID display = pick_display(s.display);
+    const SDL_PropertiesID p = SDL_CreateProperties();
+    SDL_SetStringProperty(p, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "b3port");
+    SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, s.window_width);
+    SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, s.window_height);
+    SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_X_NUMBER, SDL_WINDOWPOS_CENTERED_DISPLAY(display));
+    SDL_SetNumberProperty(p, SDL_PROP_WINDOW_CREATE_Y_NUMBER, SDL_WINDOWPOS_CENTERED_DISPLAY(display));
+    SDL_SetBooleanProperty(p, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
+    SDL_SetBooleanProperty(p, SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, true);
+    SDL_SetBooleanProperty(p, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);  // shown once in its final mode
+    SDL_Window* w = SDL_CreateWindowWithProperties(p);
+    SDL_DestroyProperties(p);
+    if (!w) return nullptr;
+    // B3_FULLSCREEN=1 still works without a settings file (borderless, as before).
+    if (s.display_mode != b3::DisplayMode::Windowed || env_on("B3_FULLSCREEN")) set_fullscreen(w, true);
+    SDL_ShowWindow(w);
+    SDL_SyncWindow(w);
+    return w;
 }
 
 void handle(SDL_Window* w, const SDL_Event& e) {
@@ -97,7 +154,7 @@ void run() {
         log("[platform] SDL video start-up failed (%s); gamepads only", SDL_GetError());
         if (!SDL_Init(SDL_INIT_GAMEPAD)) log("[platform] SDL gamepad start-up failed too (%s)", SDL_GetError());
     } else {
-        w = SDL_CreateWindow("b3port", 1280, 720, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+        w = create_window();
         if (!w) log("[platform] cannot create the window: %s", SDL_GetError());
     }
     {
@@ -105,12 +162,12 @@ void run() {
         if (w) {
             g_window = describe(w);
             g_width = g_window.width, g_height = g_window.height;
-            log("[platform] window %dx%d on %s", g_window.width, g_window.height, SDL_GetCurrentVideoDriver());
+            log("[platform] window %dx%d (%s) on %s", g_window.width, g_window.height,
+                b3::display_mode_name(config().settings.display_mode), SDL_GetCurrentVideoDriver());
         }
         g_up = true;
     }
     g_cv.notify_all();
-    if (w && env_on("B3_FULLSCREEN")) set_fullscreen(w, true);
 
     const bool log_fps = env_on("B3_FPS");
     uint64_t next_title = SDL_GetTicks() + 1000;

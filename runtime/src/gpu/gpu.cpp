@@ -34,6 +34,9 @@ void gpu_start() {
         h.event_clear = [](void* e) { gpu_event(e)->sig = false; };
         h.log = [](const char* m) { log("%s", m); };
         h.window = platform_window();
+        h.resolution_scale = config().settings.resolution_scale;
+        h.anti_aliasing = int(config().settings.anti_aliasing);  // same order as B3GPU_AA_*
+        h.scaling_filter = int(config().settings.scaling_filter);  // same order as B3GPU_FILTER_*
         memory().set_write_handler([](uint64_t page) { b3gpu_guest_write(page); });
         if (!b3gpu_init(&h)) fatal(current_cpu(), "GPU start-up failed");
         platform_gpu_ready();

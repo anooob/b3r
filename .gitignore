@@ -24,3 +24,6 @@ __pycache__/
 
 # SDL3 source, fetched by runtime/CMakeLists.txt
 third_party/SDL/
+
+# Dear ImGui source (launcher), fetched by runtime/CMakeLists.txt
+third_party/imgui/

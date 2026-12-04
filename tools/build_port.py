@@ -139,7 +139,9 @@ def main():
     r = subprocess.run([cmake, "--build", build])
     if r.returncode:
         sys.exit("build failed")
-    print(f"\nbuilt {os.path.join(build, 'b3port' + EXE)}\nrun:  b3port {os.path.join(a.out, 'layout.txt')}")
+    print(f"\nbuilt {os.path.join(build, 'b3port' + EXE)}\n"
+          f"play: {os.path.join(build, 'b3launcher' + EXE)}\n"
+          f"or:   b3port {os.path.join(a.out, 'layout.txt')}")
 
 
 if __name__ == "__main__":

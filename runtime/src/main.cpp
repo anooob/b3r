@@ -1,7 +1,10 @@
 // b3port entry point: load the user's extracted modules into guest memory at the
 // addresses they were recompiled for, then boot the process at rtld's entry point.
 //
-//   b3port <layout.txt> [--trace]
+//   b3port <layout.txt> [--settings <settings.ini>] [--trace]
+//
+// Settings (display mode, render resolution) come from settings.ini next to layout.txt unless
+// --settings names another file; b3launcher edits that file.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -99,14 +102,15 @@ bool load_module(const Module& m) {
 
 int main(int argc, char** argv) {
     std::setvbuf(stderr, nullptr, _IONBF, 0);
-    std::string layout;
+    std::string layout, settings;
     for (int i = 1; i < argc; i++) {
         if (!std::strcmp(argv[i], "--trace")) g_trace = true;
+        else if (!std::strcmp(argv[i], "--settings") && i + 1 < argc) settings = argv[++i];
         else layout = argv[i];
     }
     if (const char* e = std::getenv("B3_TRACE"); e && (*e == '1' || *e == '2')) g_trace = true, g_trace_bt = *e == '2';
     if (layout.empty()) {
-        std::fprintf(stderr, "usage: b3port <layout.txt> [--trace]\n");
+        std::fprintf(stderr, "usage: b3port <layout.txt> [--settings <settings.ini>] [--trace]\n");
         return 2;
     }
 
@@ -115,6 +119,16 @@ int main(int argc, char** argv) {
     if (!load_layout(layout, pi, mods)) {
         log("cannot read layout %s", layout.c_str());
         return 2;
+    }
+    {
+        const auto path = settings.empty() ? b3::settings_path_for(layout) : std::filesystem::path(settings);
+        b3::Settings& s = config().settings;
+        if (b3::load_settings(path, s))
+            log("[rt] settings from %s: %s, render scale %gx, anti-aliasing %s, scaling %s", path.string().c_str(),
+                b3::display_mode_name(s.display_mode), s.resolution_scale, b3::anti_aliasing_name(s.anti_aliasing),
+                b3::scaling_filter_name(s.scaling_filter));
+        else if (!settings.empty())
+            log("[rt] cannot read %s; using default settings", settings.c_str());
     }
     platform_start();  // window and gamepads, on their own thread
     if (!memory().init()) return 1;
