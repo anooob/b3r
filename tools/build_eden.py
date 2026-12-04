@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Build Eden's common, shader_recompiler and video_core as static libraries (runtime/eden).
+"""Build Eden's GPU emulation into b3gpu (runtime/eden).
 
-1. Build glslangValidator from Khronos' source (Eden compiles its host shaders with it).
-2. Configure runtime/eden with clang-cl + Ninja and build the video_core target.
+1. Check that third_party/eden is at EDEN_COMMIT, the version the port is tested with.
+2. Build glslangValidator from Khronos' source (Eden compiles its host shaders with it).
+3. Configure runtime/eden with clang-cl + Ninja and build the b3gpu target (Eden's common,
+   shader_recompiler and video_core, its nvdrv and nvnflinger services, and our glue).
 
 Output: work/eden-build (git-ignored).
 """
@@ -15,6 +17,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORK = os.path.join(ROOT, "work")
 EXE = ".exe" if os.name == "nt" else ""
 GLSLANG_TAG = "16.0.0"
+# Eden version the port is built and tested with. runtime/eden patches some of its files at build
+# time, so another version may not build; set B3_EDEN_ANY=1 to try one anyway.
+EDEN_URL = "https://git.eden-emu.dev/eden-emu/eden.git"
+EDEN_COMMIT = "33bd5c78d6f4d97e7c7d6167096e798b82da2c54"
 
 
 def find(name, dirs=()):
@@ -35,6 +41,26 @@ def run(args, **kw):
         sys.exit(f"failed: {args[0]} ({r.returncode})")
 
 
+def check_eden(git):
+    eden = os.path.join(ROOT, "third_party", "eden")
+    if not os.path.isdir(os.path.join(eden, "src", "video_core")):
+        sys.exit("Eden's source is missing. From the repository root:\n"
+                 f"  git clone {EDEN_URL} third_party/eden\n"
+                 f"  git -C third_party/eden checkout {EDEN_COMMIT}")
+    r = subprocess.run([git, "-C", eden, "rev-parse", "HEAD"], capture_output=True, text=True)
+    head = r.stdout.strip()
+    if head == EDEN_COMMIT:
+        return
+    msg = f"third_party/eden is at {head or 'an unknown version'}, the port is tested with {EDEN_COMMIT}."
+    if os.environ.get("B3_EDEN_ANY") == "1":
+        print(f"warning: {msg} Building anyway (B3_EDEN_ANY=1).", flush=True)
+        return
+    sys.exit(f"{msg}\nSwitch to the tested version:\n"
+             f"  git -C third_party/eden fetch origin {EDEN_COMMIT}\n"
+             f"  git -C third_party/eden checkout {EDEN_COMMIT}\n"
+             "or set B3_EDEN_ANY=1 to build this version anyway.")
+
+
 def main():
     llvm = [r"C:\Program Files\LLVM\bin"]
     cmake = find("cmake", [r"C:\Program Files\CMake\bin"])
@@ -43,6 +69,7 @@ def main():
                                          "Ninja-build.Ninja_Microsoft.Winget.Source_8wekyb3d8bbwe")])
     cc = find("clang-cl", llvm) if os.name == "nt" else find("clang", llvm)
     cxx = cc if os.name == "nt" else find("clang++", llvm)
+    check_eden(git)
     env = dict(os.environ)
     env["PATH"] = os.pathsep.join([os.path.dirname(git), os.path.dirname(ninja), os.path.dirname(cmake), env["PATH"]])
     fwd = lambda p: p.replace("\\", "/")  # CMake treats backslashes as escapes in generated files
@@ -51,7 +78,7 @@ def main():
     if os.name == "nt":  # clang-cl links through the MSVC toolchain: use LLVM's resource compiler
         gen.append(f"-DCMAKE_RC_COMPILER={fwd(find('llvm-rc', llvm))}")
 
-    # 1. glslangValidator (host tool)
+    # 2. glslangValidator (host tool)
     tools = os.path.join(WORK, "tools")
     glslang_bin = os.path.join(tools, "glslang", "bin", "glslang" + EXE)
     validator = os.path.join(tools, "glslang", "bin", "glslangValidator" + EXE)
@@ -65,7 +92,7 @@ def main():
         run([cmake, "--build", bld, "--target", "install"], env=env)
     tool = validator if os.path.isfile(validator) else glslang_bin
 
-    # 2. Eden libraries
+    # 3. Eden libraries
     # Some Eden CMake files reference ${CMAKE_SOURCE_DIR}/externals: link it to Eden's externals.
     link = os.path.join(ROOT, "runtime", "eden", "externals")
     if not os.path.exists(link):

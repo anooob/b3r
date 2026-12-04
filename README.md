@@ -169,8 +169,13 @@ Status: with the null renderer the game boots, runs its title scene, reacts to t
 Graphics come from Eden's GPU emulation (`video_core`, `shader_recompiler`, plus ported `nvdrv` and `nvnflinger` services). The plan is in [docs/phase5-plan.md](docs/phase5-plan.md). Eden's source is cloned into `third_party/eden` (git-ignored):
 
 ```powershell
-git clone --depth 1 https://git.eden-emu.dev/eden-emu/eden.git third_party/eden
+git clone https://git.eden-emu.dev/eden-emu/eden.git third_party/eden
 ```
+```powershell
+git -C third_party/eden checkout 33bd5c78d6f4d97e7c7d6167096e798b82da2c54
+```
+
+That commit (2 December 2026) is the Eden version the port is tested with, also recorded as `EDEN_COMMIT` in `tools/build_eden.py`. `build_eden.py` stops if `third_party/eden` is at another version; `B3_EDEN_ANY=1` builds it anyway, at your own risk, since some Eden files are patched at build time.
 ```powershell
 python tools/build_eden.py
 ```
