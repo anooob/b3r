@@ -22,7 +22,7 @@ public:
     std::function<bool(uint64_t)> is_function;  // address is a known function start
     std::function<uint32_t(uint64_t)> word;     // instruction word at an address (0 outside the image)
     std::function<bool(uint64_t)> is_label;     // address needs a label in this function
-    bool all_labels = false;                    // unresolved indirect jump: every pc is a target
+    bool ij_switch = false;                     // unresolved indirect jumps go through the function's b3_ij switch
     bool check_calls = false;                   // debugging: verify callee-saved registers after each call
     const std::map<uint64_t, std::vector<uint64_t>>* jump_tables = nullptr;  // resolved BR targets
     std::string out;

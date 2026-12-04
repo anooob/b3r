@@ -1,11 +1,12 @@
 // b3recomp: static recompiler driver.
 //
 //   b3recomp coverage <image.bin> <functions.tsv> [--base ADDR] [--report FILE]
-//   b3recomp gen      <image.bin> <functions.tsv> <out_dir> [--base ADDR] [--chunk N]
+//   b3recomp gen      <image.bin> <functions.tsv> <out_dir> [--base ADDR] [--chunk KIB]
 //
 // <functions.tsv> needs a header with at least `start` and `end` columns (hex,
 // relative to the image start); a `name` column is optional.
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -18,6 +19,8 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <atomic>
+#include <thread>
 #include <vector>
 
 #include "emit.hpp"
@@ -103,9 +106,9 @@ static Input load(const std::string& image_path, const std::string& tsv_path, ui
 }
 
 struct Stats {
-    uint64_t insns = 0, unsupported = 0, fns_complete = 0, fns_with_ij = 0, jt_resolved = 0, jt_failed = 0, tail_calls = 0;
+    uint64_t insns = 0, unsupported = 0, fns_complete = 0, fns_with_ij = 0, jt_resolved = 0, jt_failed = 0, tail_calls = 0, ij_local = 0, fns_all_targets = 0;
     std::unordered_map<uint32_t, std::pair<uint64_t, uint32_t>> unknown;  // key -> (count, example)
-    std::vector<uint64_t> jt_failed_pcs;
+    std::vector<std::pair<uint64_t, const char*>> jt_failed_pcs;
 };
 
 static bool g_check_calls = false;
@@ -125,7 +128,7 @@ static JumpTableInput jt_input(const Input& in) {
 static std::string gen_function(const Input& in, const Fn& f, Stats& st) {
     std::set<uint64_t> labels;
     std::map<uint64_t, std::vector<uint64_t>> tables;
-    bool has_ij = false;
+    bool has_ij = false, all_targets = false;
     JumpTableInput jti = jt_input(in);
     for (uint64_t pc = f.start; pc < f.end && in.in_image(pc); pc += 4) {
         Flow fl = flow_of(in.word(pc), pc);
@@ -134,25 +137,42 @@ static std::string gen_function(const Input& in, const Fn& f, Stats& st) {
         if (fl.kind == Flow::IndirectJump) {
             std::vector<uint64_t> t;
             bool is_br = (in.word(pc) & 0xFFFFFC1F) == 0xD61F0000;
-            if (is_br && resolve_jump_table(jti, f.start, f.end, pc, t)) {
+            const char* why = is_br ? "" : "ret xN";
+            if (is_br && resolve_jump_table(jti, f.start, f.end, pc, t, &why)) {
                 st.jt_resolved++;
                 labels.insert(t.begin(), t.end());
                 tables[pc] = std::move(t);
             } else if (is_br && is_indirect_tail_call(jti, f.start, pc)) {
                 st.tail_calls++;  // emitted as rt_dispatch + return
             } else {
-                st.jt_failed++;
-                st.jt_failed_pcs.push_back(pc);
                 has_ij = true;
+                if (is_computed_jump(jti, f.start, f.end, pc)) {
+                    st.jt_failed++;
+                    st.jt_failed_pcs.push_back({pc, why});
+                    all_targets = true;
+                } else {
+                    st.ij_local++;
+                }
             }
         }
     }
+    // Unresolved indirect jumps go through a switch. Its cases are every instruction only if some
+    // target may be computed; otherwise just the addresses the function itself takes.
+    std::vector<uint64_t> ij_cases;
+    if (all_targets) {
+        for (uint64_t pc = f.start; pc < f.end; pc += 4) ij_cases.push_back(pc);
+    } else if (has_ij) {
+        std::set<uint64_t> a;
+        code_addresses(jti, f.start, f.end, a);
+        ij_cases.assign(a.begin(), a.end());
+    }
+    labels.insert(ij_cases.begin(), ij_cases.end());
     Emitter e;
     e.fstart = f.start;
     e.fend = f.end;
     e.is_function = [&](uint64_t a) { return in.starts.count(a) != 0; };
     e.word = jti.word;
-    e.all_labels = has_ij;
+    e.ij_switch = has_ij;
     e.check_calls = g_check_calls;
     e.jump_tables = &tables;
     if (!f.name.empty()) e.out += std::format("/* {} */\n", f.name);
@@ -162,7 +182,7 @@ static std::string gen_function(const Input& in, const Fn& f, Stats& st) {
 
     bool complete = true;
     for (uint64_t pc = f.start; pc < f.end && in.in_image(pc); pc += 4) {
-        if (has_ij || labels.count(pc)) e.out += std::format("{}: ;\n", label_name(pc));
+        if (labels.count(pc)) e.out += std::format("{}: ;\n", label_name(pc));
         uint32_t w = in.word(pc);
         st.insns++;
         if (!e.emit(w, pc)) {
@@ -176,8 +196,9 @@ static std::string gen_function(const Input& in, const Fn& f, Stats& st) {
     e.out += std::format("    rt_dispatch(c, 0x{:X}ull); return;\n", f.end);
     if (has_ij) {
         st.fns_with_ij++;
+        if (all_targets) st.fns_all_targets++;
         e.out += "b3_ij:\n    switch (ij) {\n";
-        for (uint64_t pc = f.start; pc < f.end; pc += 4)
+        for (uint64_t pc : ij_cases)
             e.out += std::format("    case 0x{:X}ull: goto {};\n", pc, label_name(pc));
         e.out += "    default: rt_dispatch(c, ij); return;\n    }\n";
     }
@@ -186,21 +207,57 @@ static std::string gen_function(const Input& in, const Fn& f, Stats& st) {
     return e.out;
 }
 
+// Generates every function on all cores; returns the C per function, in order.
+static std::vector<std::string> gen_all(const Input& in, Stats& st) {
+    unsigned n = std::max(1u, std::thread::hardware_concurrency());
+    std::vector<std::string> out(in.fns.size());
+    std::vector<Stats> per(n);
+    std::atomic<size_t> next{0};
+    std::vector<std::thread> threads;
+    for (unsigned t = 0; t < n; t++)
+        threads.emplace_back([&, t] {
+            for (size_t i; (i = next.fetch_add(64)) < in.fns.size();)
+                for (size_t j = i; j < std::min(in.fns.size(), i + 64); j++) out[j] = gen_function(in, in.fns[j], per[t]);
+        });
+    for (auto& th : threads) th.join();
+    for (const Stats& p : per) {
+        st.insns += p.insns;
+        st.unsupported += p.unsupported;
+        st.fns_complete += p.fns_complete;
+        st.fns_with_ij += p.fns_with_ij;
+        st.jt_resolved += p.jt_resolved;
+        st.jt_failed += p.jt_failed;
+        st.tail_calls += p.tail_calls;
+        st.ij_local += p.ij_local;
+        st.fns_all_targets += p.fns_all_targets;
+        for (const auto& [k, v] : p.unknown) {
+            auto& u = st.unknown[k];
+            if (!u.first) u.second = v.second;
+            u.first += v.first;
+        }
+        st.jt_failed_pcs.insert(st.jt_failed_pcs.end(), p.jt_failed_pcs.begin(), p.jt_failed_pcs.end());
+    }
+    std::sort(st.jt_failed_pcs.begin(), st.jt_failed_pcs.end());
+    return out;
+}
+
 static uint64_t parse_num(const std::string& s) { return std::stoull(s, nullptr, 0); }
 
 static int cmd_coverage(const Input& in, const std::string& report) {
     Stats st;
     auto t0 = std::chrono::steady_clock::now();
-    for (const Fn& f : in.fns) gen_function(in, f, st);
+    gen_all(in, st);
     double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     std::printf("functions:      %zu (%llu fully supported, %.2f%%)\n", in.fns.size(),
                 (unsigned long long)st.fns_complete, 100.0 * st.fns_complete / std::max<size_t>(1, in.fns.size()));
     std::printf("instructions:   %llu (%llu unsupported, %.3f%% supported)\n", (unsigned long long)st.insns,
                 (unsigned long long)st.unsupported, 100.0 - 100.0 * st.unsupported / std::max<uint64_t>(1, st.insns));
-    std::printf("indirect jumps: %llu jump tables resolved, %llu indirect tail calls, %llu unresolved "
-                "(functions using catch-all dispatch: %llu)\n",
-                (unsigned long long)st.jt_resolved, (unsigned long long)st.tail_calls, (unsigned long long)st.jt_failed,
-                (unsigned long long)st.fns_with_ij);
+    std::printf("indirect jumps: %llu jump tables resolved, %llu indirect tail calls, %llu to loaded targets, "
+                "%llu possibly computed\n"
+                "                functions with a dispatch switch: %llu (over every instruction: %llu)\n",
+                (unsigned long long)st.jt_resolved, (unsigned long long)st.tail_calls, (unsigned long long)st.ij_local,
+                (unsigned long long)st.jt_failed, (unsigned long long)st.fns_with_ij,
+                (unsigned long long)st.fns_all_targets);
     std::printf("time:           %.2fs\n", secs);
 
     std::vector<std::pair<uint32_t, std::pair<uint64_t, uint32_t>>> v(st.unknown.begin(), st.unknown.end());
@@ -211,8 +268,8 @@ static int cmd_coverage(const Input& in, const std::string& report) {
         for (auto& [k, cv] : v) o << std::format("{}\t0x{:08X}\t0x{:08X}\n", cv.first, k, cv.second);
         std::printf("unsupported encodings: %zu groups, written to %s\n", v.size(), report.c_str());
         std::ofstream j(report + ".jumps");
-        for (uint64_t pc : st.jt_failed_pcs) {  // unresolved BR with the 12 preceding instructions
-            j << std::format("0x{:X}", pc);
+        for (auto [pc, why] : st.jt_failed_pcs) {  // unresolved BR with the 12 preceding instructions
+            j << std::format("0x{:X} [{}]", pc, why);
             for (int k = 12; k >= 0; k--) j << std::format(" {:08X}", in.in_image(pc - 4 * k) ? in.word(pc - 4 * k) : 0);
             j << "\n";
         }
@@ -232,7 +289,25 @@ static void write_if_changed(const fs::path& p, const std::string& content) {
     o << content;
 }
 
-static int cmd_gen(const Input& in, const std::string& out_dir, size_t chunk, const std::string& module) {
+// Header for one generated file: declarations of just the functions its code names, instead of
+// the module-wide functions.h, so that adding or removing a function elsewhere leaves the file
+// (and its object) untouched.
+static std::string file_prelude(const std::string& code) {
+    std::set<std::string> names;
+    auto ident = [](char ch) { return std::isalnum((unsigned char)ch) || ch == '_'; };
+    for (size_t i = code.find("f_"); i != std::string::npos; i = code.find("f_", i + 2)) {
+        if (i > 0 && ident(code[i - 1])) continue;
+        size_t j = i + 2;
+        while (j < code.size() && std::isxdigit((unsigned char)code[j])) j++;
+        if (j == i + 2 || j >= code.size() || code[j] != '(') continue;
+        names.insert(code.substr(i, j - i));
+    }
+    std::string h = "#include \"b3cpu.h\"\n";
+    for (const auto& n : names) h += "void " + n + "(CPU* c);\n";
+    return h + "\n";
+}
+
+static int cmd_gen(const Input& in, const std::string& out_dir, size_t chunk_kb, const std::string& module) {
     fs::create_directories(out_dir);
     std::string sfx = module.empty() ? "" : "_" + module;
     {
@@ -250,16 +325,46 @@ static int cmd_gen(const Input& in, const std::string& out_dir, size_t chunk, co
         d += std::format("}};\nconst uint64_t b3_fn_count{} = {};\n", sfx, in.fns.size());
         write_if_changed(fs::path(out_dir) / "dispatch.c", d);
     }
+    // Content-defined chunks: a new file starts before a function once the current file holds at
+    // least `chunk_kb` KiB of C and the function's address hashes to a boundary marker (or the file
+    // would grow past twice that). Boundaries depend only on nearby functions, so adding or
+    // removing one changes one or two files instead of renumbering every later one. Files are
+    // named after their first function.
+    auto marker = [&](uint64_t a) {
+        uint64_t z = (a - in.base) + 0x9E3779B97F4A7C15ull;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        return ((z ^ (z >> 31)) & 15) == 0;
+    };
+    const size_t min_bytes = chunk_kb * 1024, max_bytes = 2 * min_bytes;
     Stats st;
-    size_t files = 0;
-    for (size_t i = 0; i < in.fns.size(); i += chunk) {
-        std::string o = "#include \"functions.h\"\n\n";
-        for (size_t j = i; j < std::min(in.fns.size(), i + chunk); j++) o += gen_function(in, in.fns[j], st);
-        write_if_changed(fs::path(out_dir) / std::format("fns_{:04}.c", files++), o);
+    std::set<std::string> written;
+    std::string o;
+    uint64_t first = 0;
+    auto flush = [&]() {
+        if (o.empty()) return;
+        std::string name = std::format("fns_{:08X}.c", first - in.base);
+        write_if_changed(fs::path(out_dir) / name, file_prelude(o) + o);
+        written.insert(name);
+        o.clear();
+    };
+    std::vector<std::string> code = gen_all(in, st);
+    for (size_t i = 0; i < in.fns.size(); i++) {
+        const Fn& f = in.fns[i];
+        if (!o.empty() && ((o.size() >= min_bytes && marker(f.start)) || o.size() + code[i].size() > max_bytes)) flush();
+        if (o.empty()) first = f.start;
+        o += code[i];
+        std::string().swap(code[i]);
     }
-    std::printf("generated %zu functions in %zu files (%llu instructions, %llu unsupported; jump tables %llu resolved, %llu catch-all)\n",
+    flush();
+    for (const auto& de : fs::directory_iterator(out_dir)) {  // files from an earlier chunking
+        std::string n = de.path().filename().string();
+        if (n.starts_with("fns_") && n.ends_with(".c") && !written.count(n)) fs::remove(de.path());
+    }
+    size_t files = written.size();
+    std::printf("generated %zu functions in %zu files (%llu instructions, %llu unsupported; jump tables %llu resolved, %llu possibly computed jumps, %llu functions with a full switch)\n",
                 in.fns.size(), files, (unsigned long long)st.insns, (unsigned long long)st.unsupported,
-                (unsigned long long)st.jt_resolved, (unsigned long long)st.jt_failed);
+                (unsigned long long)st.jt_resolved, (unsigned long long)st.jt_failed, (unsigned long long)st.fns_all_targets);
     return 0;
 }
 
@@ -267,7 +372,7 @@ int main(int argc, char** argv) {
     try {
         std::vector<std::string> a(argv + 1, argv + argc);
         uint64_t base = 0;
-        size_t chunk = 500;
+        size_t chunk = 768;  // KiB of C per generated file (minimum)
         std::string report, module;
         std::vector<std::string> pos;
         bool all_entries = false;
@@ -288,7 +393,7 @@ int main(int argc, char** argv) {
         }
         std::fprintf(stderr,
                      "usage:\n  b3recomp coverage <image.bin> <functions.tsv> [--base A] [--report FILE]\n"
-                     "  b3recomp gen <image.bin> <functions.tsv> <out_dir> [--base A] [--chunk N] [--module NAME] [--check-calls]\n");
+                     "  b3recomp gen <image.bin> <functions.tsv> <out_dir> [--base A] [--chunk KIB] [--module NAME] [--check-calls]\n");
         return 2;
     } catch (const std::exception& ex) {
         std::fprintf(stderr, "error: %s\n", ex.what());

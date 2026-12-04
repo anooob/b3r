@@ -95,7 +95,7 @@ std::string Emitter::call_to(uint64_t t, uint64_t ret) const {
 }
 
 std::string Emitter::indirect_jump(const std::string& e) const {
-    if (all_labels) return std::format("{{ ij = {}; goto b3_ij; }}", e);
+    if (ij_switch) return std::format("{{ ij = {}; goto b3_ij; }}", e);
     return std::format("{{ rt_dispatch(c, {}); return; }}", e);
 }
 

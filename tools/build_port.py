@@ -47,6 +47,9 @@ def main():
     ap.add_argument("--out", default=os.path.join(ROOT, "work", "port"))
     ap.add_argument("--base", type=lambda s: int(s, 0), default=0x80000000)
     ap.add_argument("--skip-gen", action="store_true", help="reuse generated code, only rebuild")
+    ap.add_argument("--opt", choices=["0", "1", "2", "3"], default="2",
+                    help="optimisation level of the recompiled game code (1 builds about a third faster; "
+                         "run-time effect not measured)")
     ap.add_argument("--check-calls", action="store_true",
                     help="debugging build in work/port-check that verifies callee-saved registers after every call")
     a = ap.parse_args()
@@ -124,11 +127,15 @@ def main():
         ninja = find_tool("ninja", ninja_dirs)
         r = subprocess.run([cmake, "-S", os.path.join(ROOT, "runtime"), "-B", build, "-G", "Ninja",
                             f"-DCMAKE_MAKE_PROGRAM={ninja}", f"-DCMAKE_C_COMPILER={clang}", f"-DCMAKE_CXX_COMPILER={clangxx}",
-                            "-DCMAKE_BUILD_TYPE=Release", f"-DB3_GEN_DIR={gen_root}"]
+                            "-DCMAKE_BUILD_TYPE=Release", f"-DB3_GEN_DIR={gen_root}", f"-DB3_GEN_OPT=-O{a.opt}"]
                            + ([f"-DCMAKE_RC_COMPILER={find_tool('llvm-rc', llvm).replace(os.sep, '/')}"] if os.name == "nt" else []))
         if r.returncode:
             sys.exit("cmake configure failed")
-    print("[build] compiling (first build takes ~10 minutes)", flush=True)
+    else:
+        r = subprocess.run([cmake, build, f"-DB3_GEN_OPT=-O{a.opt}"], stdout=subprocess.DEVNULL)
+        if r.returncode:
+            sys.exit("cmake configure failed")
+    print("[build] compiling (a full build takes about 3 minutes on 16 cores)", flush=True)
     r = subprocess.run([cmake, "--build", build])
     if r.returncode:
         sys.exit("build failed")

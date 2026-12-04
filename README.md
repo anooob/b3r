@@ -83,7 +83,12 @@ What it supports:
 Known limitations:
 - FPCR modes (flush-to-zero, default NaN, rounding) aren't emulated.
 - FRECPE/FRSQRTE are more precise than the hardware's estimates.
-- Most indirect jumps are classified at recompile time: `switch` jump tables are read from the image, and virtual/GOT tail calls become a dispatch. In `main`, 248 jumps in 225 functions stay unresolved. Those functions fall back to a `switch` over every instruction, which is correct but very slow to compile. They make up nearly all of the full build's 9 minutes.
+- Indirect jumps are classified at recompile time:
+  - `switch` jump tables are read from the image. The table address and bounds check are traced along the control-flow graph, so they may be set up far from the jump. When no bounds check is recognised, entries are read up to the first one that cannot be a target, which never misses a real case.
+  - Virtual/GOT tail calls become a dispatch.
+  - Jumps to a loaded or passed-in address go through a small `switch` over the addresses the function computes itself (no data pointer points into a function body).
+  - Only jumps whose target may be computed by arithmetic fall back to a `switch` over every instruction: 26 functions in `main`, 10 in `sdk`. That's correct but slow to compile.
+- Generated files are cut at content-defined boundaries, named after their first function, and declare only the functions they call. Adding or removing a function therefore recompiles one or two files. A clean build of the port takes about 3 minutes on 16 cores (`tools/build_port.py --opt 1` compiles the game code at `-O1`, about a third faster; its run-time effect is not measured yet).
 - `RET` is assumed to return to the C caller.
 
 ## Phase 4: runtime

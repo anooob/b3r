@@ -12,7 +12,10 @@ if(NOT B3_GEN_DIR)
 endif()
 
 file(GLOB_RECURSE B3_GEN_SOURCES CONFIGURE_DEPENDS ${B3_GEN_DIR}/*.c)
-set_source_files_properties(${B3_GEN_SOURCES} PROPERTIES COMPILE_OPTIONS "-w;-mcx16")
+# Optimisation level of the recompiled game code. -O1 compiles about a third faster than -O2;
+# its effect on run-time speed has not been measured yet.
+set(B3_GEN_OPT "-O2" CACHE STRING "Optimisation flag for the recompiled game code")
+set_source_files_properties(${B3_GEN_SOURCES} PROPERTIES COMPILE_OPTIONS "-w;-mcx16;${B3_GEN_OPT}")
 
 add_executable(b3port
   src/main.cpp
