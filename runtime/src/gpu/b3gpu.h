@@ -19,6 +19,17 @@
 extern "C" {
 #endif
 
+// The game window. The runtime makes it (SDL3, runtime/src/platform.cpp); the GPU library only
+// renders into it through Vulkan.
+enum { B3GPU_WINDOW_NONE, B3GPU_WINDOW_WIN32, B3GPU_WINDOW_X11, B3GPU_WINDOW_WAYLAND };
+typedef struct {
+    int system;         // B3GPU_WINDOW_*
+    void* display;      // X11 Display* or wl_display*; null on Windows
+    void* surface;      // HWND, X11 Window (the number as a pointer) or wl_surface*
+    float scale;        // pixel density, 1 at 96 dpi
+    int width, height;  // drawable size in pixels
+} B3GpuWindow;
+
 // Services the runtime provides. All callbacks may be called from any thread.
 typedef struct {
     uint8_t* guest_base;  // guest address A is at guest_base + A (may be write-protected)
@@ -33,11 +44,14 @@ typedef struct {
     void (*event_signal)(void* ev);
     void (*event_clear)(void* ev);
     void (*log)(const char* msg);
-    void (*quit)(void);  // the window was closed
+    B3GpuWindow window;
 } B3GpuHost;
 
-// Creates the window, the renderer and the services. Returns 0 on failure.
+// Creates the renderer and the services. Returns 0 on failure.
 B3GPU_API int b3gpu_init(const B3GpuHost* host);
+// The window's drawable size changed, or it was minimised (shown = 0) or restored. Any thread.
+B3GPU_API void b3gpu_window_resized(int width, int height);
+B3GPU_API void b3gpu_window_shown(int shown);
 // The guest is about to write to a page that was marked as cached.
 B3GPU_API void b3gpu_guest_write(uint64_t page);
 

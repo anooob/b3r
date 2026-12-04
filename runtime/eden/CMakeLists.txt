@@ -331,14 +331,11 @@ set(SVC "${EDEN_ROOT}/src/core/hle/service")
 file(GLOB B3_NVDRV CONFIGURE_DEPENDS ${SVC}/nvdrv/core/*.cpp ${SVC}/nvdrv/devices/*.cpp)
 file(GLOB B3_FLINGER CONFIGURE_DEPENDS ${SVC}/nvnflinger/*.cpp ${SVC}/nvnflinger/ui/*.cpp)
 list(FILTER B3_FLINGER EXCLUDE REGEX "(hos_binder_driver|nvnflinger)\\.cpp$")
-if (NOT WIN32)
-    message(FATAL_ERROR "b3gpu has no window backend for this platform yet (glue/window_win32.cpp is the only one)")
-endif()
-add_library(b3gpu SHARED glue/host.cpp glue/services.cpp glue/window_win32.cpp glue/vma.cpp
+add_library(b3gpu SHARED glue/host.cpp glue/services.cpp glue/window.cpp glue/vma.cpp
             ${SVC}/nvdrv/nvdrv.cpp ${B3_NVDRV} ${B3_FLINGER})
 target_compile_definitions(b3gpu PRIVATE B3GPU_BUILD)
 target_include_directories(b3gpu BEFORE PRIVATE shim glue "${CMAKE_CURRENT_SOURCE_DIR}/../src")
-target_link_libraries(b3gpu PRIVATE video_core shader_recompiler common user32)
+target_link_libraries(b3gpu PRIVATE video_core shader_recompiler common)
 if (MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     # 128-bit division helpers, which the MSVC runtime does not have
     execute_process(COMMAND ${CMAKE_CXX_COMPILER} /clang:--print-resource-dir OUTPUT_VARIABLE B3_CLANG_RES OUTPUT_STRIP_TRAILING_WHITESPACE)

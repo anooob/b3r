@@ -29,8 +29,9 @@ Source: Eden (`git.eden-emu.dev/eden-emu/eden`, GPL-3.0), shallow clone in
    `common.lib`, `shader_recompiler.lib`, `video_core.lib` and their dependency libraries.
 2. **Adapter layer.** *Done:* `runtime/eden/glue/` implements the host side and
    `runtime/src/gpu/b3gpu.h` is the C API between it and the runtime. Guest memory is dual-mapped,
-   and GPU writes are tracked through page faults. The window is plain Win32, not SDL3 as first
-   planned, because SDL3 would have been another download.
+   and GPU writes are tracked through page faults. The window was plain Win32 at first; since
+   2026-12-04 the runtime owns it through SDL3 (`runtime/src/platform.cpp`) and passes its native
+   handles to b3gpu in `B3GpuHost::window`.
 3. **nvdrv.** *Done:* Eden's `nvdrv` sources are compiled unmodified; the few other `core/` headers
    they include are replaced by small shims in `runtime/eden/shim/`.
 4. **nvnflinger + vi.** *Done* the same way, with our own `vi` service in front.
@@ -98,11 +99,10 @@ Source: Eden (`git.eden-emu.dev/eden-emu/eden`, GPL-3.0), shallow clone in
   the frame rate. Likely causes: first-time shader builds (the disk shader cache is on and rebuilt at
   start-up), CPU video decoding, runtime services. To try: log slow frames; Eden's
   `use_asynchronous_shaders` (off). Decoupling game speed from frame rate would need a game patch.
-- **Controllers:** XInput plus DualSense as raw HID (`runtime/src/input.cpp`, 2026-12-03). Tested over USB
-  with `B3_INPUT_LOG=1`: every button, the d-pad and both sticks (full range) map correctly.
-  Bluetooth is unconfirmed. Other
-  controllers: SDL3 later (also needed for Linux).
-- **Linux:** no window backend, untested.
+- **Controllers:** SDL3 gamepads (`runtime/src/input.cpp`, 2026-12-04), all merged into player 1 and mapped
+  by position; keyboard by scancode while the window has the focus. Replaced the XInput + raw-HID
+  DualSense code of 2026-12-03. A DualSense was detected; buttons not yet re-checked with `B3_INPUT_LOG=1`.
+- **Linux:** the window and input code is portable (SDL3, X11 or Wayland handles to Vulkan); the rest is untested.
 
 ## Licensing notes
 

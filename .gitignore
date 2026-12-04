@@ -21,3 +21,6 @@ runtime/eden/externals
 
 __pycache__/
 *.pyc
+
+# SDL3 source, fetched by runtime/CMakeLists.txt
+third_party/SDL/

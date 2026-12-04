@@ -165,9 +165,9 @@ extern "C" int b3gpu_init(const B3GpuHost* host) {
     Common::Log::SetColorConsoleBackendEnabled(true);
     Common::Log::Start();
 
-    b3::g_window = b3::CreateGameWindow(1280, 720);
+    b3::g_window = b3::CreateGameWindow(host->window);
     if (!b3::g_window) {
-        g_host.log("[gpu] cannot create the game window");
+        g_host.log("[gpu] no game window to render into");
         return 0;
     }
     auto& system = b3::System();

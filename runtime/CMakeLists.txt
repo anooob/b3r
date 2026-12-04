@@ -39,13 +39,35 @@ add_executable(b3port
   src/services/acc.cpp
   src/fiber.cpp
   src/input.cpp
+  src/platform.cpp
   src/gpu/gpu.cpp
   ${B3_GEN_SOURCES})
+# SDL3: window, events, keyboard and gamepads (src/platform.cpp, src/input.cpp). Built from source and
+# linked statically, at the release Eden pins. The source is kept in third_party/SDL (git-ignored), so a
+# clean build directory does not download it again.
+include(FetchContent)
+set(B3_SDL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/SDL")
+if(EXISTS "${B3_SDL_DIR}/CMakeLists.txt")
+  set(FETCHCONTENT_SOURCE_DIR_SDL3 "${B3_SDL_DIR}")
+endif()
+FetchContent_Declare(SDL3 GIT_REPOSITORY https://github.com/libsdl-org/SDL.git GIT_TAG release-3.4.8 GIT_SHALLOW ON
+                     SOURCE_DIR "${B3_SDL_DIR}" EXCLUDE_FROM_ALL)
+set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+set(SDL_STATIC ON CACHE BOOL "" FORCE)
+set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+# Unused subsystems (sound still goes through audout.cpp)
+foreach(opt SDL_AUDIO SDL_RENDER SDL_GPU SDL_CAMERA)
+  set(${opt} OFF CACHE BOOL "" FORCE)
+endforeach()
+FetchContent_MakeAvailable(SDL3)
+target_compile_options(SDL3-static PRIVATE -w)
+
 target_include_directories(b3port PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../recomp/include)
 target_compile_options(b3port PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wno-unused-parameter -mcx16>)
 if(WIN32)
   target_compile_definitions(b3port PRIVATE _CRT_SECURE_NO_WARNINGS)
-  target_link_libraries(b3port PRIVATE winmm user32 hid setupapi)
+  target_link_libraries(b3port PRIVATE winmm)
 else()
   target_link_libraries(b3port PRIVATE pthread m)
 endif()
@@ -62,4 +84,4 @@ if(WIN32)
 else()
   set_target_properties(b3gpu PROPERTIES IMPORTED_LOCATION "${B3_EDEN_BUILD}/libb3gpu.so")
 endif()
-target_link_libraries(b3port PRIVATE b3gpu)
+target_link_libraries(b3port PRIVATE b3gpu SDL3::SDL3-static)

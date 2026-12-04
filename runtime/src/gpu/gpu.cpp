@@ -6,6 +6,7 @@
 #include <mutex>
 
 #include "../memory.hpp"
+#include "../platform.hpp"
 #include "../runtime.hpp"
 
 namespace rt {
@@ -32,13 +33,10 @@ void gpu_start() {
         h.event_signal = [](void* e) { kernel().signal_async(*gpu_event(e)); };
         h.event_clear = [](void* e) { gpu_event(e)->sig = false; };
         h.log = [](const char* m) { log("%s", m); };
-        h.quit = [] {
-            log("[rt] window closed");
-            std::fflush(nullptr);
-            std::_Exit(0);
-        };
+        h.window = platform_window();
         memory().set_write_handler([](uint64_t page) { b3gpu_guest_write(page); });
         if (!b3gpu_init(&h)) fatal(current_cpu(), "GPU start-up failed");
+        platform_gpu_ready();
         log("[gpu] started");
     });
 }

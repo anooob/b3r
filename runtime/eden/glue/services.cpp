@@ -60,8 +60,6 @@ void VsyncThread() {
 }
 } // namespace
 
-std::atomic<u32> b3::g_game_frames{0};
-
 void b3::StartServices() {
     auto& system = b3::System();
     g_nvdrv = std::make_shared<Nvidia::Module>(system);
@@ -195,9 +193,6 @@ void b3gpu_vi_link_vsync(void* event) {
 // ------------------------------------------------------------------ binder
 void b3gpu_binder_transact(int32_t id, uint32_t code, const uint8_t* in, size_t in_size, uint8_t* out, size_t out_size,
                            uint32_t flags) {
-    if (code == 7) { // QueueBuffer
-        b3::g_game_frames++;
-    }
     if (const auto binder = g_binders->TryGetBinder(id)) {
         binder->Transact(code, {in, in_size}, {out, out_size}, flags);
     }

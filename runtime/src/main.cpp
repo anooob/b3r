@@ -12,6 +12,7 @@
 
 #include "kernel.hpp"
 #include "memory.hpp"
+#include "platform.hpp"
 #include "runtime.hpp"
 
 using namespace rt;
@@ -115,6 +116,7 @@ int main(int argc, char** argv) {
         log("cannot read layout %s", layout.c_str());
         return 2;
     }
+    platform_start();  // window and gamepads, on their own thread
     if (!memory().init()) return 1;
     install_crash_handler();
     for (const Module& m : mods)
