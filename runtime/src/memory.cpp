@@ -134,20 +134,33 @@ void Memory::mark_cached(uint64_t addr, uint64_t size, bool cached) {
     }
 }
 
-void Memory::collect_lifted(const std::function<void(uint64_t)>& f) {
-    std::vector<uint64_t> pages;
+void Memory::collect_lifted(const std::function<void(uint64_t, uint64_t)>& f) {
+    std::vector<std::pair<uint64_t, std::unique_ptr<uint8_t[]>>> pages;
     {
         std::lock_guard g(track_);
-        for (uint64_t a : lifted_) {
+        for (auto& [a, before] : lifted_) {
             uint8_t& fl = page_[a / kPage];
-            if (!(fl & kLifted)) continue;
+            if (!(fl & kLifted)) continue;  // released or protected again in the meantime
             fl &= ~kLifted;
             host_protect(base_ + a, kPage, 1);
-            pages.push_back(a);
+            pages.emplace_back(a, std::move(before));
         }
         lifted_.clear();
     }
-    for (uint64_t a : pages) f(a);
+    // Later writes fault again, so comparing after protecting misses none of the earlier ones.
+    for (auto& [a, before] : pages) {
+        const uint8_t* now = phys_ + a;
+        auto changed = [&](uint64_t o) { return std::memcmp(before.get() + o, now + o, kDirtyGrain) != 0; };
+        for (uint64_t o = 0; o < kPage;) {
+            if (!changed(o)) {
+                o += kDirtyGrain;
+                continue;
+            }
+            uint64_t start = o;
+            while (o < kPage && changed(o)) o += kDirtyGrain;
+            f(a + start, o - start);
+        }
+    }
 }
 
 bool Memory::handle_fault(uint64_t addr, bool write) {
@@ -164,7 +177,11 @@ bool Memory::handle_fault(uint64_t addr, bool write) {
     uint8_t& f = page_[page / kPage];
     if ((f & kMapped) && (f & kCached) && !(f & kLifted)) {
         f |= kLifted;
-        lifted_.push_back(page);
+        auto& before = lifted_[page];  // an older copy is kept: it covers more writes
+        if (!before) {
+            before = std::make_unique<uint8_t[]>(kPage);
+            std::memcpy(before.get(), phys_ + page, kPage);
+        }
         host_protect(base_ + page, kPage, 2);
     }
     return true;

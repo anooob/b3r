@@ -94,9 +94,14 @@ void System::GatherGPUDirtyMemory(std::function<void(PAddr, size_t)>& callback) 
         Tegra::MaxwellDeviceMemoryManager& mm;
     } ctx{callback, {}, host1x->MemoryManager()};
     g_host.collect_lifted(
-        [](void* user, uint64_t page) {
+        [](void* user, uint64_t addr, uint64_t size) { // never crosses a page
             auto& c = *static_cast<Ctx*>(user);
-            c.mm.ApplyOpOnPAddr(page, c.scratch, [&](DAddr d) { c.cb(d, Core::DEVICE_PAGESIZE); });
+            const u64 offset = addr & Core::DEVICE_PAGEMASK;
+            c.mm.ApplyOpOnPAddr(addr - offset, c.scratch, [&](DAddr d) {
+                if (d >= Core::DEVICE_PAGESIZE) { // 0: not mapped on the device any more
+                    c.cb(d + offset, size);
+                }
+            });
         },
         &ctx);
 }
@@ -232,11 +237,11 @@ extern "C" void b3gpu_guest_write(uint64_t page) {
         if (d < Core::DEVICE_PAGESIZE) {
             return; // not mapped on the device any more
         }
-        // The fault only reveals the page, not how much of it will be written: bring back results
-        // the GPU wrote elsewhere in the page before dropping the cached copy.
-        if (gpu.MustFlushRegion(d, Core::DEVICE_PAGESIZE)) {
-            (void)gpu.OnCPURead(d, Core::DEVICE_PAGESIZE);
-        }
-        gpu.InvalidateRegion(d, Core::DEVICE_PAGESIZE);
+        // As Eden's own memory does on a write to a cached page. Buffers that hold data the GPU
+        // wrote are left alone here: the written bytes reach them through GatherGPUDirtyMemory.
+        // Invalidating the whole page would replace the GPU's results in the rest of it with the
+        // stale guest copy (OnCPURead does not download buffers first), which showed as an unlit
+        // band for one frame.
+        (void)gpu.OnCPUWrite(d, Core::DEVICE_PAGESIZE);
     });
 }

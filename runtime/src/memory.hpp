@@ -11,7 +11,9 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 namespace rt {
@@ -19,6 +21,7 @@ namespace rt {
 constexpr uint64_t kPage = 0x1000;
 constexpr uint64_t kAddressSpaceSize = 1ull << 39;
 constexpr uint64_t kPhysWindow = 1ull << 33;
+constexpr uint64_t kDirtyGrain = 64;  // granularity of reported guest writes, as in Eden's GPUDirtyMemoryManager
 
 // svc::MemoryState values reported to the guest
 enum State : uint32_t {
@@ -64,8 +67,10 @@ public:
     // Called on the faulting thread when the guest writes to a cached page.
     void set_write_handler(std::function<void(uint64_t page)> h) { on_write_ = std::move(h); }
     // Pages that stayed cached after the handler ran were made writable so that the guest could
-    // go on. This protects them again and reports each one (its content may have changed).
-    void collect_lifted(const std::function<void(uint64_t page)>& f);
+    // go on. This protects them again and reports the kDirtyGrain pieces of each that changed
+    // since the fault. Whole pages would be wrong: the GPU would replace results it wrote to the
+    // rest of the page with the stale bytes in guest memory.
+    void collect_lifted(const std::function<void(uint64_t addr, uint64_t size)>& f);
     // Access-violation entry point; returns true if the access can be retried.
     bool handle_fault(uint64_t addr, bool write);
 
@@ -77,7 +82,7 @@ private:
     uint8_t* base_ = nullptr;
     uint8_t* phys_ = nullptr;
     std::vector<uint8_t> page_;  // PageFlag bits for the window, guarded by track_
-    std::vector<uint64_t> lifted_;
+    std::unordered_map<uint64_t, std::unique_ptr<uint8_t[]>> lifted_;  // page -> its content at the fault
     std::mutex track_;
     std::function<void(uint64_t)> on_write_;
     std::map<uint64_t, Region> regions_;

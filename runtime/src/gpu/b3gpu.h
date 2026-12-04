@@ -50,7 +50,8 @@ typedef struct {
     uint64_t program_id;
     uint8_t* (*phys_ptr)(uint64_t addr);  // null if not mapped
     void (*mark_cached)(uint64_t addr, uint64_t size, int cached);
-    void (*collect_lifted)(void (*f)(void* user, uint64_t page), void* user);
+    // Reports the guest writes since the last call to pages that were marked as cached.
+    void (*collect_lifted)(void (*f)(void* user, uint64_t addr, uint64_t size), void* user);
     void* (*event_create)(void);
     void (*event_destroy)(void* ev);
     void (*event_signal)(void* ev);

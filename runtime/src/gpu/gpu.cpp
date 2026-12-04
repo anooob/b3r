@@ -25,8 +25,8 @@ void gpu_start() {
             return p;
         };
         h.mark_cached = [](uint64_t a, uint64_t n, int cached) { memory().mark_cached(a, n, cached != 0); };
-        h.collect_lifted = [](void (*f)(void*, uint64_t), void* user) {
-            memory().collect_lifted([&](uint64_t page) { f(user, page); });
+        h.collect_lifted = [](void (*f)(void*, uint64_t, uint64_t), void* user) {
+            memory().collect_lifted([&](uint64_t addr, uint64_t size) { f(user, addr, size); });
         };
         h.event_create = []() -> void* { return new std::shared_ptr<KEvent>(std::make_shared<KEvent>()); };
         h.event_destroy = [](void* e) { delete static_cast<std::shared_ptr<KEvent>*>(e); };
