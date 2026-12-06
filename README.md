@@ -16,7 +16,7 @@ recognise a supported build.
 `b3setup` (C++, in `setup/`, built with the runtime into `work/port/build/`) does everything from the dump to the recompiler's inputs. It needs no Python and no hactool. Before the runtime is built it can also be built on its own: `cmake -S setup -B setup/build -G Ninja -DCMAKE_CXX_COMPILER=clang++`, then `cmake --build setup/build`.
 
 Requirements:
-- `prod.keys` dumped from **your own** console (e.g. with Lockpick_RCM). This build uses key generation 11, so the file must contain `header_key` and `master_key_0a` (or `key_area_key_application_0a`). The default place is `~/.switch/prod.keys`; `--keys FILE` picks another. The keys are read where they are, never copied, and no key value is printed.
+- `prod.keys` dumped from **your own** console (e.g. with Lockpick_RCM). This build uses key generation 11, so the file must contain `header_key` and `master_key_0a` (or `key_area_key_application_0a`). The default place is `~/.switch/prod.keys`; `--keys FILE` picks another. The keys are read where they are, never copied, and no key value is printed. `b3setup keys [game.nsp]` checks the file: that the needed keys are there and complete, that `header_key` and `key_area_key_application_0a` agree with what they are derived from (when the file has the sources), and, given the game file, that the keys really decrypt it. Every problem (file missing, a title.keys file, a key missing, cut off or wrong) gets its own message and exit code 3, so the launcher can send the user back to the keys field; `inspect` reports the same in its `prod.keys:` line, and `extract` and `install` check the keys before they write anything.
 - About 15 GiB free for the RomFS image.
 
 ```powershell
@@ -42,7 +42,7 @@ work/port/build/b3setup extract "bayonetta 3/Bayonetta 3 [01004A4010FEA000][v0](
    - `main.npdm.json`: allowed system calls and services, thread and memory settings
 5. With `--romfs-image`, decrypts the RomFS image to `work/romfs.bin` (about 2 minutes). A stamp next to it skips this when it is already there.
 
-`b3setup analyse <exefs-dir>` re-runs step 4 alone. `b3setup_test` (built next to `b3setup`) runs the unit tests of these messages and the content meta parsers; it needs no game files. Titlekey-encrypted (eShop-style) dumps are not supported yet.
+`b3setup analyse <exefs-dir>` re-runs step 4 alone. `b3setup_test` (in `work/port/build/setup/`) runs the unit tests of these messages, the content meta parsers and the prod.keys checks; it needs no game files or keys. Titlekey-encrypted (eShop-style) dumps are not supported yet.
 
 The Python tools in `tools/b3.py` did the same with hactool and are kept for developer reports (below). The C++ version writes byte-identical files.
 

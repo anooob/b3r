@@ -18,11 +18,40 @@ fs::path default_keys_path() {
     return upath(home ? home : ".") / ".switch" / "prod.keys";
 }
 
+const char* firmware_for_master_key(int i) {
+    static const char* fw[] = {"1.0.0",  "3.0.0",  "3.0.1",  "4.0.0",  "5.0.0",  "6.0.0",  "6.2.0",
+                               "7.0.0",  "8.1.0",  "9.0.0",  "9.1.0",  "12.1.0", "13.0.0", "14.0.0",
+                               "15.0.0", "16.0.0", "17.0.0", "18.0.0", "19.0.0", "20.0.0"};
+    return i >= 0 && i < (int)std::size(fw) ? fw[i] : "a newer version";
+}
+
 Keys Keys::load(const fs::path& p) {
     std::error_code ec;
-    if (!fs::is_regular_file(p, ec)) throw Error("key file not found: " + u8(p) + " (dump prod.keys from your own console)");
+    if (!fs::exists(p, ec))
+        throw KeyError("prod.keys not found at " + u8(p) + ". Dump it from your own console (e.g. with Lockpick_RCM) and select it.");
+    if (!fs::is_regular_file(p, ec)) throw KeyError(u8(p) + " is not a file. Select your prod.keys file.");
+    if (fs::file_size(p, ec) > (1 << 20)) throw KeyError(u8(p) + " is too large to be a prod.keys file.");
+    std::string text;
+    try {
+        text = read_text(p);
+    } catch (const Error& e) {
+        throw KeyError(std::string("cannot read prod.keys: ") + e.what());
+    }
+    Keys k = from_text(text, p);
+    if (k.k_.empty()) throw KeyError(u8(p) + " is not a prod.keys file: there are no keys in it.");
+    // title.keys: "<32-hex rights ID> = <title key>" lines only.
+    if (std::all_of(k.k_.begin(), k.k_.end(), [](const auto& kv) {
+            Bytes b;
+            return kv.first.size() == 32 && parse_hex(kv.first, b);
+        }))
+        throw KeyError(u8(p) + " is a title.keys file, not prod.keys. Select prod.keys, which Lockpick_RCM writes next to it.");
+    return k;
+}
+
+Keys Keys::from_text(const std::string& text, const fs::path& p) {
     Keys k;
-    std::string text = read_text(p), line;
+    k.path_ = p;
+    std::string line;
     size_t i = 0;
     while (i <= text.size()) {
         size_t e = text.find('\n', i);
@@ -50,18 +79,95 @@ const Bytes* Keys::get(const std::string& name) const {
     return it == k_.end() ? nullptr : &it->second;
 }
 
-std::vector<std::string> Keys::missing_for(int key_generation) const {
-    std::vector<std::string> m;
-    const std::string gen = std::format("{:02x}", std::max(key_generation - 1, 0));
-    if (!get("header_key")) m.push_back("header_key");
-    if (!get("key_area_key_application_" + gen) && !get("master_key_" + gen))
-        m.push_back("master_key_" + gen + " (or key_area_key_application_" + gen + ")");
-    return m;
+namespace {
+// hactool's generate_kek: kek = D(master, kek_seed); src_kek = D(kek, src); key = D(src_kek, key_seed).
+void generate_kek(const uint8_t* src, const uint8_t* master, const uint8_t* kek_seed, const uint8_t* key_seed, uint8_t* out) {
+    uint8_t kek[16], src_kek[16];
+    Aes128(master).decrypt_block(kek_seed, kek);
+    Aes128(kek).decrypt_block(src, src_kek);
+    Aes128(src_kek).decrypt_block(key_seed, out);
+}
+}  // namespace
+
+std::optional<Bytes> Keys::derived_header_key() const {
+    const Bytes *mk = get("master_key_00"), *kek_seed = get("aes_kek_generation_source"), *key_seed = get("aes_key_generation_source"),
+                *hks = get("header_kek_source"), *hs = get("header_key_source");
+    if (!mk || !kek_seed || !key_seed || !hks || !hs || mk->size() != 16 || kek_seed->size() != 16 || key_seed->size() != 16 ||
+        hks->size() != 16 || hs->size() != 32)
+        return std::nullopt;
+    uint8_t kek[16];
+    generate_kek(hks->data(), mk->data(), kek_seed->data(), key_seed->data(), kek);
+    Bytes out(*hs);
+    Aes128(kek).ecb_decrypt(out.data(), out.size());
+    return out;
+}
+
+std::optional<Bytes> Keys::derived_key_area_key(int master_index, int kak_index) const {
+    static const char* kinds[3] = {"application", "ocean", "system"};
+    if (kak_index < 0 || kak_index > 2) return std::nullopt;
+    const Bytes* mk = get(std::format("master_key_{:02x}", master_index));
+    const Bytes *kek_seed = get("aes_kek_generation_source"), *key_seed = get("aes_key_generation_source");
+    const Bytes* src = get(std::format("key_area_key_{}_source", kinds[kak_index]));
+    if (!mk || !kek_seed || !key_seed || !src || mk->size() != 16 || kek_seed->size() != 16 || key_seed->size() != 16 || src->size() != 16)
+        return std::nullopt;
+    Bytes out(16);
+    generate_kek(src->data(), mk->data(), kek_seed->data(), key_seed->data(), out.data());
+    return out;
+}
+
+std::vector<std::string> Keys::problems(int key_generation) const {
+    std::vector<std::string> p;
+    auto bad_length = [&](const std::string& name, size_t want) -> bool {
+        const Bytes* k = get(name);
+        if (!k || k->size() == want) return false;
+        p.push_back(std::format("{} has {} hex digits instead of {} (the line is cut off or damaged)", name, 2 * k->size(), 2 * want));
+        return true;
+    };
+    // Header key: decrypts every NCA header.
+    if (!get("header_key")) {
+        p.push_back("header_key is missing");
+    } else if (!bad_length("header_key", 32)) {
+        if (auto d = derived_header_key(); d && *d != *get("header_key"))
+            p.push_back("header_key does not match the one derived from master_key_00 and header_key_source (one of them is wrong)");
+    }
+    // Key area key of this generation: decrypts the content keys of the NCA.
+    const int master = std::max(key_generation - 1, 0);
+    const std::string gen = std::format("{:02x}", master), kak = "key_area_key_application_" + gen, mk = "master_key_" + gen;
+    const bool bad_kak = bad_length(kak, 16), bad_mk = bad_length(mk, 16);
+    if (bad_kak || bad_mk) return p;
+    if (const Bytes* k = get(kak)) {
+        if (auto d = derived_key_area_key(master, 0); d && *d != *k)
+            p.push_back(std::format("{} does not match the one derived from {} (one of them is wrong)", kak, mk));
+    } else if (!get(mk)) {
+        p.push_back(std::format("{} is missing: this game needs the keys of firmware {} or newer. Dump prod.keys again from a "
+                                "console updated to at least that firmware.",
+                                mk, firmware_for_master_key(master)));
+    } else if (!derived_key_area_key(master, 0)) {
+        std::string miss;
+        for (const char* n : {"aes_kek_generation_source", "aes_key_generation_source", "key_area_key_application_source"})
+            if (!get(n) || get(n)->size() != 16) miss += (miss.empty() ? "" : ", ") + std::string(n);
+        p.push_back(std::format("{} is there, but {} (needed with it) {} missing", mk, miss, miss.find(',') == std::string::npos ? "is" : "are"));
+    }
+    return p;
+}
+
+void Keys::check(int key_generation) const {
+    auto p = problems(key_generation);
+    if (p.empty()) return;
+    std::string s = "prod.keys (" + u8(path_) + ") cannot be used: ";
+    for (size_t i = 0; i < p.size(); i++) s += (i ? "; " : "") + p[i];
+    throw KeyError(s.ends_with('.') ? s : s + ".");
+}
+
+bool Keys::header_key_confirmed() const {
+    auto d = derived_header_key();
+    return d && get("header_key") && *d == *get("header_key");
 }
 
 const Bytes& Keys::header_key() const {
     const Bytes* k = get("header_key");
-    if (!k || k->size() != 32) throw Error("prod.keys has no valid header_key");
+    if (!k) throw KeyError("header_key is missing from prod.keys (" + u8(path_) + ")");
+    if (k->size() != 32) throw KeyError("header_key in prod.keys (" + u8(path_) + ") has the wrong length");
     return *k;
 }
 
@@ -70,22 +176,11 @@ Bytes Keys::key_area_key(int master_index, int kak_index) const {
     if (kak_index < 0 || kak_index > 2) throw Error(std::format("unknown key area key index {}", kak_index));
     const std::string gen = std::format("{:02x}", master_index), kind = kinds[kak_index];
     if (const Bytes* k = get(std::format("key_area_key_{}_{}", kind, gen)); k && k->size() == 16) return *k;
-    // Derive it from the master key, like hactool: kek = D(master, aes_kek_generation_source),
-    // src = D(kek, key_area_key_<kind>_source), key = D(src, aes_key_generation_source).
-    const Bytes* mk = get("master_key_" + gen);
-    const Bytes* kek_src = get("aes_kek_generation_source");
-    const Bytes* key_src = get("aes_key_generation_source");
-    const Bytes* kak_src = get(std::format("key_area_key_{}_source", kind));
-    if (!mk || !kek_src || !key_src || !kak_src || mk->size() != 16 || kek_src->size() != 16 || key_src->size() != 16 ||
-        kak_src->size() != 16)
-        throw Error(std::format("prod.keys has neither key_area_key_{0}_{1} nor master_key_{1} with the key sources "
-                                "needed to derive it",
-                                kind, gen));
-    uint8_t kek[16], src[16], out[16];
-    Aes128(mk->data()).decrypt_block(kek_src->data(), kek);
-    Aes128(kek).decrypt_block(kak_src->data(), src);
-    Aes128(src).decrypt_block(key_src->data(), out);
-    return Bytes(out, out + 16);
+    // Derived from the master key, like hactool.
+    if (auto d = derived_key_area_key(master_index, kak_index)) return *d;
+    throw KeyError(std::format("prod.keys has neither key_area_key_{0}_{1} nor master_key_{1} with the key sources needed "
+                               "to derive it",
+                               kind, gen));
 }
 
 // ---------------------------------------------------------------- PFS0
@@ -179,7 +274,10 @@ Nca::Nca(const File& f, uint64_t base, uint64_t size, const Keys& keys, bool hea
     xts_decrypt_nintendo(keys.header_key().data(), hdr_.data(), hdr_.size(), 0, 0x200);
     if (std::memcmp(&hdr_[0x200], "NCA3", 4) != 0) {
         if (std::memcmp(&hdr_[0x200], "NCA2", 4) == 0) throw Error("NCA2 content is not supported");
-        throw Error("the NCA header does not decrypt: header_key in prod.keys is wrong, or the file is damaged");
+        if (keys.header_key_confirmed())
+            throw Error("an NCA header does not decrypt although header_key is right: the game file is damaged");
+        throw KeyError("the game file does not decrypt with header_key from prod.keys (" + u8(keys.path()) +
+                       "): the key is wrong, or the game file is damaged");
     }
     for (int i = 0; i < 4; i++) {
         uint64_t start = rd32(hdr_, 0x240 + 16 * i) * 0x200ull, end = rd32(hdr_, 0x244 + 16 * i) * 0x200ull;
@@ -211,6 +309,26 @@ Nca::Nca(const File& f, uint64_t base, uint64_t size, const Keys& keys, bool hea
     std::memcpy(area, &hdr_[0x300], 64);
     Aes128(kak.data()).ecb_decrypt(area, 64);
     ctr_key_.emplace(area + 0x20);  // key 2: AES-CTR sections
+
+    // Prove the key: the first encrypted PFS0 section's hash table must match its master hash.
+    // A wrong master key or key area key gives random data here.
+    for (const auto& s : sections_) {
+        if (s.fs_type != 1 || s.hash_type != 2 || s.enc_type != 3) continue;
+        const uint64_t table_off = rd64(s.fs_header, 0x30), table_size = rd64(s.fs_header, 0x38);
+        if (!table_size || table_size > (16u << 20)) break;
+        Bytes table = read(s, table_off, (size_t)table_size);
+        uint8_t d[32];
+        Sha256 sh;
+        sh.update(table.data(), table.size());
+        sh.final(d);
+        if (std::memcmp(d, &s.fs_header[0x08], 32) != 0) {
+            const std::string gen = std::format("{:02x}", master);
+            throw KeyError(std::format("the game's content does not decrypt with prod.keys ({}): master_key_{} or "
+                                       "key_area_key_application_{} is wrong, or the game file is damaged",
+                                       u8(keys.path()), gen, gen));
+        }
+        break;
+    }
 }
 
 int Nca::key_generation() const { return std::max(hdr_[0x206], hdr_[0x220]); }

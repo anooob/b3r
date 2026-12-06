@@ -1,25 +1,14 @@
 // Unit tests for what b3setup tells the user about a game file that is not the supported build.
-// Synthetic content metas only: no game data needed. Run: b3setup_test (exit code 0 = pass).
+// Synthetic content metas only: no game data needed.
 #include <cstdio>
 #include <string>
 
 #include "game.hpp"
+#include "test.hpp"
 
 using namespace b3s;
 
 namespace {
-
-int failures = 0;
-
-void expect(bool ok, const std::string& what, const std::string& got) {
-    if (ok) return;
-    failures++;
-    std::printf("FAIL: %s\n  got: %s\n", what.c_str(), got.c_str());
-}
-
-void expect_contains(const std::string& got, const std::string& part, const std::string& what) {
-    expect(got.find(part) != std::string::npos, what + " (expected \"" + part + "\")", got);
-}
 
 Manifest manifest(const char* title, const char* tid, int version) {
     Manifest m;
@@ -41,7 +30,7 @@ ContentMeta meta(uint64_t tid, uint8_t type, std::optional<uint32_t> version, ui
 
 }  // namespace
 
-int main() {
+void game_tests() {
     const std::vector<Manifest> ms = {manifest("Bayonetta 3", "01004A4010FEA000", 0)};
     const uint64_t game = 0x01004A4010FEA000ull;
 
@@ -112,6 +101,14 @@ int main() {
     }
     expect(threw, "truncated cnmt throws", "");
 
-    std::printf(failures ? "%d test(s) failed\n" : "all tests passed\n", failures);
-    return failures ? 1 : 0;
+}
+
+void keys_tests();
+
+// b3setup_test: exit code 0 when all tests pass.
+int main() {
+    game_tests();
+    keys_tests();
+    std::printf(test_failures ? "%d test(s) failed\n" : "all tests passed\n", test_failures);
+    return test_failures ? 1 : 0;
 }

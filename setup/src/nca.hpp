@@ -13,19 +13,37 @@
 namespace b3s {
 
 // ---- prod.keys
+// A problem with the user's prod.keys (missing, not a key file, a key missing or wrong), as
+// opposed to a problem with the game file. b3setup exits with code 3 for these.
+struct KeyError : Error {
+    using Error::Error;
+};
+
 class Keys {
 public:
-    static Keys load(const fs::path& p);  // throws Error if unreadable
+    // Throws KeyError if the file is missing, unreadable, or not a prod.keys file.
+    static Keys load(const fs::path& p);
+    static Keys from_text(const std::string& text, const fs::path& p = "prod.keys");  // for tests
+    const fs::path& path() const { return path_; }
     const Bytes* get(const std::string& name) const;
-    // Names a standard-crypto NCA of this key generation needs and the file lacks.
-    std::vector<std::string> missing_for(int key_generation) const;
+    // What is wrong with the file for content of this NCA key generation, in words; empty if
+    // nothing. Checks that the keys are there with the right lengths and, where the file also has
+    // what a key is derived from, that the two agree.
+    std::vector<std::string> problems(int key_generation) const;
+    void check(int key_generation) const;  // throws KeyError with problems()
     // Key-area key: key_area_key_<application|ocean|system>_XX, or derived from master_key_XX.
     Bytes key_area_key(int master_index, int kak_index) const;
     const Bytes& header_key() const;
+    // true: header_key was checked against the one derived from master_key_00 and the sources.
+    bool header_key_confirmed() const;
 
 private:
+    std::optional<Bytes> derived_header_key() const;
+    std::optional<Bytes> derived_key_area_key(int master_index, int kak_index) const;
+    fs::path path_;
     std::map<std::string, Bytes> k_;
 };
+const char* firmware_for_master_key(int master_index);  // "9.1.0" for master_key_0a
 fs::path default_keys_path();  // ~/.switch/prod.keys
 
 // ---- PFS0 (PartitionFS): NSP files and ExeFS

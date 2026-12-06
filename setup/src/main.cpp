@@ -135,12 +135,20 @@ std::vector<Manifest> manifests(const Args& a, const fs::path& self) {
 fs::path keys_path(const Args& a) { return a.opt.count("keys") ? upath(a.get("keys")) : default_keys_path(); }
 
 // prod.keys when it can be read (inspect and verify work without it, but say less).
-std::optional<Keys> optional_keys(const Args& a) {
+std::optional<Keys> optional_keys(const Args& a, std::string* why = nullptr) {
     try {
         return Keys::load(keys_path(a));
-    } catch (const Error&) {
+    } catch (const Error& e) {
+        if (why) *why = e.what();
         return std::nullopt;
     }
+}
+
+// Proves prod.keys on the supported build in the game file: decrypts the Program NCA's header
+// and key area and checks the result against the NCA's own hashes. Throws KeyError.
+void prove_keys(const Keys& keys, const GameFile& g) {
+    keys.check(g.manifest->key_generation());
+    Nca nca(*g.file, g.program->offset, g.program->size, keys);
 }
 
 struct Game {
@@ -157,7 +165,8 @@ Game open_game(const Args& a, const fs::path& self, const Keys* keys) {
 
 int cmd_inspect(const Args& a, const fs::path& self) {
     const auto ms = manifests(a, self);
-    const auto keys = optional_keys(a);
+    std::string keys_problem;
+    const auto keys = optional_keys(a, &keys_problem);
     File f(upath(a.pos.at(1)));
     std::printf("%s\n", a.pos[1].c_str());
     std::vector<Pfs0Entry> entries;
@@ -176,10 +185,38 @@ int cmd_inspect(const Args& a, const fs::path& self) {
         std::printf("  supported build: %s [%s] v%lld (%s)%s\n", g.manifest->title().c_str(), g.manifest->title_id().c_str(),
                     (long long)g.manifest->version(), u8(g.manifest->path.filename()).c_str(),
                     g.official_program_name ? "" : "; the Program NCA has another name than the official one");
+        if (!keys) {
+            std::printf("  prod.keys: %s\n", keys_problem.c_str());
+            return 3;
+        }
+        try {
+            prove_keys(*keys, g);
+            std::printf("  prod.keys: OK for this game (%s)\n", u8(keys->path()).c_str());
+        } catch (const KeyError& e) {
+            std::printf("  prod.keys: %s\n", e.what());
+            return 3;
+        }
     } catch (const Error& e) {
         std::printf("  NOT SUPPORTED: %s\n", e.what());
         return 1;
     }
+    return 0;
+}
+
+// b3setup keys [game.nsp]: is prod.keys usable? With a game file the keys are proved on it;
+// without, the file is checked on its own (present, complete, consistent).
+int cmd_keys(const Args& a, const fs::path& self) {
+    Keys keys = Keys::load(keys_path(a));
+    if (a.pos.size() >= 2) {
+        Game game = open_game(a, self, &keys);
+        prove_keys(keys, game.g);
+        std::printf("prod.keys (%s) works with %s v%lld.\n", u8(keys.path()).c_str(), game.g.manifest->title().c_str(),
+                    (long long)game.g.manifest->version());
+        return 0;
+    }
+    for (const auto& m : manifests(a, self)) keys.check(m.key_generation());
+    std::printf("prod.keys (%s) has the keys this port needs%s. Give the game file too to prove them on it.\n",
+                u8(keys.path()).c_str(), keys.header_key_confirmed() ? ", and header_key is confirmed" : "");
     return 0;
 }
 
@@ -263,11 +300,7 @@ int cmd_extract(const Args& a, const fs::path& self, bool romfs) {
     const GameFile& g = game.g;
     const Manifest* m = g.manifest;
     const Pfs0Entry* pe = g.program;
-    if (auto miss = keys.missing_for(m->key_generation()); !miss.empty()) {
-        std::string s;
-        for (auto& k : miss) s += (s.empty() ? "" : ", ") + k;
-        throw Error(u8(keys_path(a)) + " is missing: " + s);
-    }
+    keys.check(m->key_generation());
     if (!g.official_program_name)
         std::printf("  note: the Program NCA has another name than the official one; the ExeFS hashes decide\n");
 
@@ -374,12 +407,14 @@ int usage() {
                  "usage:\n"
                  "  b3setup inspect <game.nsp>\n"
                  "  b3setup verify <game.nsp>\n"
+                 "  b3setup keys [game.nsp] [--keys FILE]\n"
                  "  b3setup extract <game.nsp> [--keys FILE] [--out DIR] [--romfs-image]\n"
                  "  b3setup analyse <exefs-dir> [--out DIR]\n"
                  "  b3setup code [--analysis DIR] [modules...]\n"
                  "  b3setup layout [--analysis DIR] [--port DIR]\n"
                  "  b3setup install <game.nsp> [--keys FILE] [--work DIR] [--runtime DIR] [--recomp EXE] [--opt N]\n"
-                 "  common: --manifests DIR\n");
+                 "  common: --manifests DIR\n"
+                 "exit code: 0 ok, 1 error, 2 usage, 3 a problem with prod.keys\n");
     return 2;
 }
 
@@ -401,6 +436,7 @@ int main(int argc, char** argv) {
         const std::string& cmd = a.pos[0];
         if (cmd == "inspect" && a.pos.size() >= 2) return cmd_inspect(a, self);
         if (cmd == "verify" && a.pos.size() >= 2) return cmd_verify(a, self);
+        if (cmd == "keys") return cmd_keys(a, self);
         if (cmd == "extract" && a.pos.size() >= 2) return cmd_extract(a, self, a.flags.count("romfs-image") > 0);
         if (cmd == "analyse" && a.pos.size() >= 2) {
             std::map<std::string, Bytes> files;
@@ -421,6 +457,10 @@ int main(int argc, char** argv) {
         }
         if (cmd == "install" && a.pos.size() >= 2) return cmd_install(a, self);
         return usage();
+    } catch (const KeyError& e) {
+        std::fflush(stdout);
+        std::fprintf(stderr, "error: %s\n", e.what());
+        return 3;
     } catch (const std::exception& e) {
         std::fflush(stdout);
         std::fprintf(stderr, "error: %s\n", e.what());
