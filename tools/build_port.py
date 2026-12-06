@@ -61,8 +61,12 @@ def main():
     llvm = [os.environ.get("B3_LLVM_BIN", ""), r"C:\Program Files\LLVM\bin"]
     cmake = find_tool("cmake", [r"C:\Program Files\CMake\bin"])
     recomp = os.path.join(ROOT, "recomp", "build", "b3recomp" + EXE)
-    if not os.path.isfile(recomp):
-        sys.exit("build the recompiler first")
+    if not os.path.isfile(os.path.join(ROOT, "recomp", "build", "CMakeCache.txt")):
+        sys.exit("configure the recompiler first (see README, Phase 3)")
+    # Bring the recompiler up to date: the runtime is built with the recompiler's build ID and
+    # accepts only a game library from a recompiler with the same ID.
+    if subprocess.run([cmake, "--build", os.path.join(ROOT, "recomp", "build")], stdout=subprocess.DEVNULL).returncode:
+        sys.exit("recompiler build failed")
 
     if not os.path.isfile(os.path.join(ROOT, "work", "eden-build", "b3gpu.lib" if os.name == "nt" else "libb3gpu.so")):
         sys.exit("build the GPU library first: python tools/build_eden.py")

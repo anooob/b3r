@@ -30,6 +30,7 @@
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_sdlrenderer3.h"
+#include "b3_build_id.h"
 #include "settings.hpp"
 
 namespace fs = std::filesystem;
@@ -94,8 +95,17 @@ void check(State& st) {
     std::error_code ec;
     if (!fs::exists(st.paths.port, ec))
         st.problems.push_back("b3port is missing next to the launcher (run tools/build_port.py)");
-    if (!fs::exists(st.paths.game, ec))
+    if (!fs::exists(st.paths.game, ec)) {
         st.problems.push_back("the game library is missing: " + u8(st.paths.game) + " (run tools/build_port.py)");
+    } else {
+        // b3game.stamp, written by `b3recomp build`, starts with the ID of the recompiler that built
+        // the library. A library from another version of the port has to be rebuilt.
+        std::string first;
+        if (std::ifstream f{fs::path(st.paths.game).replace_extension(".stamp")}) std::getline(f, first);
+        if (first != std::string("recomp ") + B3_RECOMP_ID)
+            st.problems.push_back("the game library was built by another version of the port and has to be rebuilt "
+                                  "(run tools/build_port.py)");
+    }
     if (!fs::exists(st.paths.layout, ec))
         st.problems.push_back("layout.txt is missing: " + u8(st.paths.layout) + " (run tools/build_port.py)");
     else if (st.paths.romfs.empty() || !fs::exists(st.paths.romfs, ec))

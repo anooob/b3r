@@ -58,7 +58,15 @@ set(SDL_RENDER ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(SDL3)
 target_compile_options(SDL3-static PRIVATE -w)
 
-target_include_directories(b3port PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../recomp/include)
+target_include_directories(b3port PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../recomp/include ${CMAKE_CURRENT_BINARY_DIR})
+
+# Recompiler build ID (b3_build_id.h, see recomp/cmake/b3_build_id.cmake): b3port and b3launcher
+# accept only a game library built by the recompiler with this ID.
+add_custom_target(b3_build_id
+  COMMAND ${CMAKE_COMMAND} -DRECOMP_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../recomp -DOUT=${CMAKE_CURRENT_BINARY_DIR}/b3_build_id.h
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/../recomp/cmake/b3_build_id.cmake
+  BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/b3_build_id.h)
+add_dependencies(b3port b3_build_id)
 target_compile_options(b3port PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wno-unused-parameter -mcx16>)
 if(WIN32)
   target_compile_definitions(b3port PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -98,7 +106,8 @@ add_executable(b3launcher WIN32
   ${B3_IMGUI_DIR}/imgui_widgets.cpp
   ${B3_IMGUI_DIR}/backends/imgui_impl_sdl3.cpp
   ${B3_IMGUI_DIR}/backends/imgui_impl_sdlrenderer3.cpp)
-target_include_directories(b3launcher PRIVATE src ${B3_IMGUI_DIR} ${B3_IMGUI_DIR}/backends)
+target_include_directories(b3launcher PRIVATE src ${B3_IMGUI_DIR} ${B3_IMGUI_DIR}/backends ${CMAKE_CURRENT_BINARY_DIR})
+add_dependencies(b3launcher b3_build_id)
 target_compile_options(b3launcher PRIVATE -Wall -Wno-unused-parameter)
 if(WIN32)
   target_compile_definitions(b3launcher PRIVATE _CRT_SECURE_NO_WARNINGS)

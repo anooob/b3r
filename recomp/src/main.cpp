@@ -25,8 +25,16 @@
 #include <thread>
 #include <vector>
 
+#include "b3_build_id.h"
 #include "build.hpp"
 #include "emit.hpp"
+
+#ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shellapi.h>
+#endif
 #include "jumptable.hpp"
 
 namespace fs = std::filesystem;
@@ -372,16 +380,37 @@ static int cmd_gen(const Input& in, const std::string& out_dir, size_t chunk_kb,
     return 0;
 }
 
+// Command-line arguments as UTF-8. On Windows argv uses the ANSI code page, which cannot hold
+// every path, so the arguments are read from the wide command line instead.
+static std::vector<std::string> utf8_args(int argc, char** argv) {
+#ifdef _WIN32
+    std::vector<std::string> r;
+    int n = 0;
+    if (LPWSTR* w = CommandLineToArgvW(GetCommandLineW(), &n)) {
+        for (int i = 0; i < n; i++) {
+            int len = WideCharToMultiByte(CP_UTF8, 0, w[i], -1, nullptr, 0, nullptr, nullptr);
+            std::string s(len > 0 ? len - 1 : 0, '\0');
+            if (len > 1) WideCharToMultiByte(CP_UTF8, 0, w[i], -1, s.data(), len, nullptr, nullptr);
+            r.push_back(std::move(s));
+        }
+        LocalFree(w);
+        return r;
+    }
+#endif
+    return std::vector<std::string>(argv, argv + argc);
+}
+
 int main(int argc, char** argv) {
     try {
-        std::vector<std::string> a(argv + 1, argv + argc);
+        const std::vector<std::string> args = utf8_args(argc, argv);
+        std::vector<std::string> a(args.begin() + 1, args.end());
         uint64_t base = 0;
         size_t chunk = 768;  // KiB of C per generated file (minimum)
         std::string report, module;
         std::vector<std::string> pos;
         bool all_entries = false;
         BuildOptions bo;
-        bo.self_dir = fs::absolute(fs::path(argv[0])).parent_path();
+        bo.self_dir = fs::absolute(upath(args[0])).parent_path();
         bo.include_dir = bo.self_dir / ".." / "include";  // recomp/build -> recomp/include; bundle: include/
         for (size_t i = 0; i < a.size(); i++) {
             if (a[i] == "--base" && i + 1 < a.size()) base = parse_num(a[++i]);
@@ -401,9 +430,27 @@ int main(int argc, char** argv) {
         }
         if (pos.size() >= 3 && pos[0] == "coverage") return cmd_coverage(load(pos[1], pos[2], base), report);
         if (pos.size() >= 4 && pos[0] == "gen") {
+            // Skip the module when its stamp shows the same recompiler, inputs and options.
+            const fs::path stamp_path = upath(pos[3]) / kGenStamp;
+            const std::string stamp = std::format(
+                "recomp {}\nmodule {}\nbase 0x{:X}\nimage {}\nfunctions {}\noptions chunk={} all_entries={} check_calls={}\n",
+                B3_RECOMP_ID, module, base, file_hash(upath(pos[1])), file_hash(upath(pos[2])), chunk, (int)all_entries,
+                (int)g_check_calls);
+            if (read_text(stamp_path) == stamp) {
+                std::printf("up to date (%s)\n", pos[3].c_str());
+                return 0;
+            }
+            std::error_code ec;
+            fs::remove(stamp_path, ec);  // no stamp while the files are being rewritten
             Input in = load(pos[1], pos[2], base);
             if (all_entries) add_all_entries(in);
-            return cmd_gen(in, pos[3], chunk, module);
+            int rc = cmd_gen(in, pos[3], chunk, module);
+            if (rc == 0) write_text(stamp_path, stamp);
+            return rc;
+        }
+        if (pos.size() >= 1 && pos[0] == "--version") {
+            std::printf("b3recomp %s\n", B3_RECOMP_ID);
+            return 0;
         }
         if (pos.size() >= 3 && pos[0] == "build") {
             bo.gen_dir = upath(pos[1]);

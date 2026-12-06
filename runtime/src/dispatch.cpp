@@ -10,6 +10,7 @@
 #include "fiber.hpp"
 #include "kernel.hpp"
 #include "memory.hpp"
+#include "b3_build_id.h"
 #include "runtime.hpp"
 
 #ifdef _WIN32
@@ -126,7 +127,24 @@ bool load_game(const std::filesystem::path& lib) {
             name.c_str(), abi, B3_ABI_VERSION);
         return false;
     }
-    log("[rt] game library %s", name.c_str());
+    // The library must come from the recompiler this runtime was built with (B3_RECOMP_ID): a new
+    // version of the port can change the generated code without changing the ABI.
+#ifdef _WIN32
+    void* info_entry = (void*)GetProcAddress(h, B3_GAME_INFO_ENTRY);
+#else
+    void* info_entry = dlsym(h, B3_GAME_INFO_ENTRY);
+#endif
+    const std::string info = info_entry ? ((b3_game_build_info_fn)info_entry)() : "";
+    const std::string built_by = info.substr(0, info.find('\n')), want = std::string("recomp ") + B3_RECOMP_ID;
+    if (built_by != want) {
+        const char* any = std::getenv("B3_ANY_GAME_BUILD");
+        log("%s: %s was built by recompiler %s, this runtime expects %s; rebuild it with tools/build_port.py%s",
+            any && *any == '1' ? "warning" : "error", name.c_str(),
+            built_by.empty() ? "(unknown, older version)" : built_by.substr(7).c_str(), B3_RECOMP_ID,
+            any && *any == '1' ? " (loading it anyway: B3_ANY_GAME_BUILD=1)" : "");
+        if (!(any && *any == '1')) return false;
+    }
+    log("[rt] game library %s (recompiler %s)", name.c_str(), B3_RECOMP_ID);
     return true;
 }
 

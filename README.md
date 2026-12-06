@@ -104,6 +104,13 @@ The port comes in two parts:
 recomp/build/b3recomp build work/port/gen work/port/build/b3game.dll --runtime-lib work/port/build/b3port.lib --obj-dir work/port/game-obj
 ```
 
+**Versions.** The recompiler has a build ID: a hash of its sources and of the headers the game code is compiled against (`recomp/cmake/b3_build_id.cmake`, line endings ignored; `b3recomp --version` prints it). `b3port` and `b3launcher` are built with the same ID.
+- `b3recomp gen` writes `gen.stamp` into each module's folder: the ID, the module, its load address, hashes of its inputs and the options. When the stamp matches, it skips the module.
+- `b3recomp build` refuses modules stamped by another recompiler. It writes the library's stamp into the library and next to it (`b3game.stamp`), and skips the build when nothing changed.
+- `b3port` refuses a game library from another recompiler, and the launcher shows it as a problem. So a new version of the port always rebuilds the game code; when the generated code comes out the same, that only relinks. `B3_ANY_GAME_BUILD=1` loads the library anyway (debugging only).
+
+`tools/build_port.py` rebuilds the recompiler first, so the IDs always agree. With nothing changed, the whole script takes about a second.
+
 ```powershell
 python tools/build_eden.py
 ```
@@ -189,6 +196,7 @@ Unimplemented commands stop the run with the service name, command id and argume
 | `B3_AUDIO_DUMP=<file.wav>` | Also write all sound output to a WAV file |
 | `B3_AUDIO_CUSHION=<ms>` | Sound kept queued ahead of playback (default 60; 0 = none, which crackles) |
 | `B3_LENIENT=1` | Unimplemented IPC commands succeed (exploration only) |
+| `B3_ANY_GAME_BUILD=1` | Load a game library built by another recompiler version (debugging only) |
 
 Status: with the null renderer the game boots, runs its title scene, reacts to the controller and starts the opening movie at 30 fps. With Vulkan (2026-12-03, RTX 3080 Ti) it reaches gameplay at about 30 fps, with A tapped by `B3_AUTO_PRESS`. With the optional FFmpeg decoder (see below) cutscene video plays; without it cutscenes are black. Sound plays through `audout`: title music, menu sounds, speech and cutscene audio were heard on 2026-12-03, in sync with the picture. The longest run so far is 10 minutes without a crash.
 

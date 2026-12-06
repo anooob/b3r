@@ -79,6 +79,10 @@ typedef struct B3Module {
  * B3_ABI_VERSION it was built with. */
 #define B3_GAME_ENTRY "b3_game_modules"
 typedef const B3Module* (*b3_game_modules_fn)(int* count, int* abi_version);
+/* Also exported: the build stamp `b3recomp build` wrote (the same text as b3game.stamp next to
+ * the library). Its first line is "recomp <ID>", the build ID of the recompiler that made it. */
+#define B3_GAME_INFO_ENTRY "b3_game_build_info"
+typedef const char* (*b3_game_build_info_fn)(void);
 
 /* ---- provided by the runtime ---- */
 B3_RT_API void rt_call(CPU* c, uint64_t target);     /* indirect call (BLR) */
