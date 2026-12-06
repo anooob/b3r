@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(b3port C CXX)
+# Static Visual C++ runtime (/MT): runs on a clean Windows 10/11 without the VC++ redistributable
+# (the Universal CRT is part of Windows). Static libraries built otherwise fail to link.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

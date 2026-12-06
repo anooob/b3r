@@ -11,6 +11,9 @@
 
 cmake_minimum_required(VERSION 3.25)
 project(b3_eden C CXX)
+# Static Visual C++ runtime (/MT): runs on a clean Windows 10/11 without the VC++ redistributable
+# (the Universal CRT is part of Windows). Static libraries built otherwise fail to link.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 set(EDEN_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/eden" CACHE PATH "Eden source tree")
 get_filename_component(EDEN_ROOT "${EDEN_ROOT}" ABSOLUTE)

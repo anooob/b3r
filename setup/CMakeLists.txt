@@ -5,6 +5,9 @@ if(NOT DEFINED CMAKE_BUILD_TYPE OR CMAKE_BUILD_TYPE STREQUAL "")
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type")
 endif()
 project(b3setup CXX)
+# Static Visual C++ runtime (/MT): runs on a clean Windows 10/11 without the VC++ redistributable
+# (the Universal CRT is part of Windows). Static libraries built otherwise fail to link.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
