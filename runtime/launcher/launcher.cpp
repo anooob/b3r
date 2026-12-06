@@ -37,7 +37,7 @@ namespace fs = std::filesystem;
 namespace {
 
 struct Paths {
-    fs::path exe_dir, port, layout, settings, log, romfs;
+    fs::path exe_dir, port, game, layout, settings, log, romfs;
 };
 
 struct Display {
@@ -72,8 +72,10 @@ void find_paths(State& st, const char* layout_arg) {
     p.exe_dir = from_u8(SDL_GetBasePath());
 #ifdef _WIN32
     p.port = p.exe_dir / "b3port.exe";
+    p.game = p.exe_dir / "b3game.dll";  // the recompiled game code, built from the user's dump
 #else
     p.port = p.exe_dir / "b3port";
+    p.game = p.exe_dir / "libb3game.so";
 #endif
     p.layout = layout_arg ? fs::absolute(from_u8(layout_arg)) : (p.exe_dir / ".." / "layout.txt").lexically_normal();
     p.settings = b3::settings_path_for(p.layout);
@@ -83,6 +85,7 @@ void find_paths(State& st, const char* layout_arg) {
         std::string line;
         while (std::getline(f, line))
             if (line.rfind("romfs ", 0) == 0) p.romfs = from_u8(line.substr(6).c_str());
+            else if (line.rfind("game ", 0) == 0) p.game = from_u8(line.substr(5).c_str());
     }
 }
 
@@ -91,6 +94,8 @@ void check(State& st) {
     std::error_code ec;
     if (!fs::exists(st.paths.port, ec))
         st.problems.push_back("b3port is missing next to the launcher (run tools/build_port.py)");
+    if (!fs::exists(st.paths.game, ec))
+        st.problems.push_back("the game library is missing: " + u8(st.paths.game) + " (run tools/build_port.py)");
     if (!fs::exists(st.paths.layout, ec))
         st.problems.push_back("layout.txt is missing: " + u8(st.paths.layout) + " (run tools/build_port.py)");
     else if (st.paths.romfs.empty() || !fs::exists(st.paths.romfs, ec))

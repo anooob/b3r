@@ -6,17 +6,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_FLAGS_RELEASE "-O2")
 set(CMAKE_CXX_FLAGS_RELEASE "-O2")
 
-set(B3_GEN_DIR "" CACHE PATH "Directory with recompiled modules (written by tools/build_port.py)")
-if(NOT B3_GEN_DIR)
-  message(FATAL_ERROR "set B3_GEN_DIR (use tools/build_port.py)")
-endif()
-
-file(GLOB_RECURSE B3_GEN_SOURCES CONFIGURE_DEPENDS ${B3_GEN_DIR}/*.c)
-# Optimisation level of the recompiled game code. -O1 compiles about a third faster than -O2;
-# its effect on run-time speed has not been measured yet.
-set(B3_GEN_OPT "-O2" CACHE STRING "Optimisation flag for the recompiled game code")
-set_source_files_properties(${B3_GEN_SOURCES} PROPERTIES COMPILE_OPTIONS "-w;-mcx16;${B3_GEN_OPT}")
-
+# The recompiled game code is not part of this build: it is a separate library (b3game.dll /
+# libb3game.so) that `b3recomp build` compiles from the user's own dump with only clang and lld.
+# b3port loads it at start-up and exports the rt_* functions it calls (B3_RUNTIME in b3cpu.h); on
+# Windows the build also writes b3port.lib, the import library the game library links against.
 add_executable(b3port
   src/main.cpp
   src/memory.cpp
@@ -40,8 +33,9 @@ add_executable(b3port
   src/fiber.cpp
   src/input.cpp
   src/platform.cpp
-  src/gpu/gpu.cpp
-  ${B3_GEN_SOURCES})
+  src/gpu/gpu.cpp)
+set_target_properties(b3port PROPERTIES ENABLE_EXPORTS ON)
+target_compile_definitions(b3port PRIVATE B3_RUNTIME)
 # SDL3: window, events, keyboard and gamepads (src/platform.cpp, src/input.cpp). Built from source and
 # linked statically, at the release Eden pins. The source is kept in third_party/SDL (git-ignored), so a
 # clean build directory does not download it again.
@@ -70,7 +64,7 @@ if(WIN32)
   target_compile_definitions(b3port PRIVATE _CRT_SECURE_NO_WARNINGS)
   target_link_libraries(b3port PRIVATE winmm)
 else()
-  target_link_libraries(b3port PRIVATE pthread m)
+  target_link_libraries(b3port PRIVATE pthread m ${CMAKE_DL_LIBS})
 endif()
 
 # GPU library with Eden's GPU emulation (built by tools/build_eden.py)

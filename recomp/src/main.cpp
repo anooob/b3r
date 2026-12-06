@@ -2,6 +2,8 @@
 //
 //   b3recomp coverage <image.bin> <functions.tsv> [--base ADDR] [--report FILE]
 //   b3recomp gen      <image.bin> <functions.tsv> <out_dir> [--base ADDR] [--chunk KIB]
+//   b3recomp build    <gen_dir> <out_lib> --runtime-lib <b3port.lib> [--toolchain DIR] [--include DIR]
+//                     [--obj-dir DIR] [--opt N] [--jobs N] [--define NAME[=VALUE]]   (see build.cpp)
 //
 // <functions.tsv> needs a header with at least `start` and `end` columns (hex,
 // relative to the image start); a `name` column is optional.
@@ -23,6 +25,7 @@
 #include <thread>
 #include <vector>
 
+#include "build.hpp"
 #include "emit.hpp"
 #include "jumptable.hpp"
 
@@ -242,6 +245,7 @@ static std::vector<std::string> gen_all(const Input& in, Stats& st) {
 }
 
 static uint64_t parse_num(const std::string& s) { return std::stoull(s, nullptr, 0); }
+static fs::path upath(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
 
 static int cmd_coverage(const Input& in, const std::string& report) {
     Stats st;
@@ -376,6 +380,9 @@ int main(int argc, char** argv) {
         std::string report, module;
         std::vector<std::string> pos;
         bool all_entries = false;
+        BuildOptions bo;
+        bo.self_dir = fs::absolute(fs::path(argv[0])).parent_path();
+        bo.include_dir = bo.self_dir / ".." / "include";  // recomp/build -> recomp/include; bundle: include/
         for (size_t i = 0; i < a.size(); i++) {
             if (a[i] == "--base" && i + 1 < a.size()) base = parse_num(a[++i]);
             else if (a[i] == "--check-calls") g_check_calls = true;
@@ -383,6 +390,13 @@ int main(int argc, char** argv) {
             else if (a[i] == "--module" && i + 1 < a.size()) module = a[++i];
             else if (a[i] == "--chunk" && i + 1 < a.size()) chunk = (size_t)parse_num(a[++i]);
             else if (a[i] == "--report" && i + 1 < a.size()) report = a[++i];
+            else if (a[i] == "--runtime-lib" && i + 1 < a.size()) bo.runtime_lib = upath(a[++i]);
+            else if (a[i] == "--toolchain" && i + 1 < a.size()) bo.toolchain = upath(a[++i]);
+            else if (a[i] == "--include" && i + 1 < a.size()) bo.include_dir = upath(a[++i]);
+            else if (a[i] == "--obj-dir" && i + 1 < a.size()) bo.obj_dir = upath(a[++i]);
+            else if (a[i] == "--opt" && i + 1 < a.size()) bo.opt = std::clamp((int)parse_num(a[++i]), 0, 3);
+            else if (a[i] == "--jobs" && i + 1 < a.size()) bo.jobs = (unsigned)parse_num(a[++i]);
+            else if (a[i] == "--define" && i + 1 < a.size()) bo.defines.push_back(a[++i]);
             else pos.push_back(a[i]);
         }
         if (pos.size() >= 3 && pos[0] == "coverage") return cmd_coverage(load(pos[1], pos[2], base), report);
@@ -391,9 +405,16 @@ int main(int argc, char** argv) {
             if (all_entries) add_all_entries(in);
             return cmd_gen(in, pos[3], chunk, module);
         }
+        if (pos.size() >= 3 && pos[0] == "build") {
+            bo.gen_dir = upath(pos[1]);
+            bo.out_lib = upath(pos[2]);
+            return cmd_build(bo);
+        }
         std::fprintf(stderr,
                      "usage:\n  b3recomp coverage <image.bin> <functions.tsv> [--base A] [--report FILE]\n"
-                     "  b3recomp gen <image.bin> <functions.tsv> <out_dir> [--base A] [--chunk KIB] [--module NAME] [--check-calls]\n");
+                     "  b3recomp gen <image.bin> <functions.tsv> <out_dir> [--base A] [--chunk KIB] [--module NAME] [--check-calls]\n"
+                     "  b3recomp build <gen_dir> <out_lib> --runtime-lib <b3port.lib> [--toolchain DIR] [--include DIR]\n"
+                     "                [--obj-dir DIR] [--opt N] [--jobs N] [--define NAME[=VALUE]]\n");
         return 2;
     } catch (const std::exception& ex) {
         std::fprintf(stderr, "error: %s\n", ex.what());

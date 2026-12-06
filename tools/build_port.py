@@ -4,7 +4,9 @@
 1. Lay out the modules (rtld, main, subsdk*, sdk) contiguously in guest memory.
 2. Recompile each module at its load address (b3recomp gen --base --module).
 3. Write the module registry (modules.c) and the runtime layout file (layout.txt).
-4. Configure and build runtime/ + generated code with CMake/Ninja (incremental).
+4. Build the runtime (b3port, b3launcher) with CMake/Ninja. It contains no game code.
+5. Build the game library (b3game.dll / libb3game.so) from the generated code with
+   `b3recomp build`, which needs only clang and lld (incremental).
 
 Everything game-derived goes to work/port/ (git-ignored).
 """
@@ -103,15 +105,19 @@ def main():
     layout.append(f"data {os.path.join(work, 'userdata')}")
     with open(os.path.join(a.out, "layout.txt"), "w", newline="\n") as f:
         f.write("\n".join(layout) + "\n")
-    mods = ["#include <stdint.h>", "typedef struct CPU CPU;", "typedef void (*b3_fn)(CPU*);",
-            "typedef struct { const char* name; uint64_t base; const uint64_t* addrs; b3_fn const* ptrs; const uint64_t* count; } B3Module;"]
+    # Module table of the game library; the runtime gets it through b3_game_modules().
+    mods = ['#include "b3cpu.h"']
     for name, _ in registry:
         mods.append(f"extern const uint64_t b3_fn_addrs_{name}[]; extern b3_fn const b3_fn_ptrs_{name}[]; extern const uint64_t b3_fn_count_{name};")
-    mods.append("const B3Module b3_modules[] = {")
+    mods.append("static const B3Module modules[] = {")
     for name, base in registry:
         mods.append(f'    {{"{name}", 0x{base:X}ull, b3_fn_addrs_{name}, b3_fn_ptrs_{name}, &b3_fn_count_{name}}},')
     mods.append("};")
-    mods.append(f"const int b3_module_count = {len(registry)};")
+    mods += ["B3_GAME_API const B3Module* b3_game_modules(int* count, int* abi_version) {",
+             f"    *count = {len(registry)};",
+             "    *abi_version = B3_ABI_VERSION;",
+             "    return modules;",
+             "}"]
     content = "\n".join(mods) + "\n"
     mpath = os.path.join(gen_root, "modules.c")
     if not os.path.isfile(mpath) or open(mpath).read() != content:
@@ -127,19 +133,26 @@ def main():
         ninja = find_tool("ninja", ninja_dirs)
         r = subprocess.run([cmake, "-S", os.path.join(ROOT, "runtime"), "-B", build, "-G", "Ninja",
                             f"-DCMAKE_MAKE_PROGRAM={ninja}", f"-DCMAKE_C_COMPILER={clang}", f"-DCMAKE_CXX_COMPILER={clangxx}",
-                            "-DCMAKE_BUILD_TYPE=Release", f"-DB3_GEN_DIR={gen_root}", f"-DB3_GEN_OPT=-O{a.opt}"]
+                            "-DCMAKE_BUILD_TYPE=Release"]
                            + ([f"-DCMAKE_RC_COMPILER={find_tool('llvm-rc', llvm).replace(os.sep, '/')}"] if os.name == "nt" else []))
         if r.returncode:
             sys.exit("cmake configure failed")
-    else:
-        r = subprocess.run([cmake, build, f"-DB3_GEN_OPT=-O{a.opt}"], stdout=subprocess.DEVNULL)
-        if r.returncode:
-            sys.exit("cmake configure failed")
-    print("[build] compiling (a full build takes about 3 minutes on 16 cores)", flush=True)
+    print("[build] runtime", flush=True)
     r = subprocess.run([cmake, "--build", build])
     if r.returncode:
-        sys.exit("build failed")
-    print(f"\nbuilt {os.path.join(build, 'b3port' + EXE)}\n"
+        sys.exit("runtime build failed")
+
+    # The game library needs only clang and lld (b3recomp finds them like this script does).
+    print("[build] game library (a full build takes about 3 minutes on 16 cores)", flush=True)
+    if os.name == "nt":
+        lib, runtime_lib = os.path.join(build, "b3game.dll"), os.path.join(build, "b3port.lib")
+    else:
+        lib, runtime_lib = os.path.join(build, "libb3game.so"), os.path.join(build, "b3port")
+    r = subprocess.run([recomp, "build", gen_root, lib, "--runtime-lib", runtime_lib, "--opt", a.opt,
+                        "--obj-dir", os.path.join(a.out, "game-obj")])
+    if r.returncode:
+        sys.exit("game library build failed")
+    print(f"\nbuilt {os.path.join(build, 'b3port' + EXE)} and {lib}\n"
           f"play: {os.path.join(build, 'b3launcher' + EXE)}\n"
           f"or:   b3port {os.path.join(a.out, 'layout.txt')}")
 

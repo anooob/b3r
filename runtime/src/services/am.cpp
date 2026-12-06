@@ -90,7 +90,8 @@ public:
                  {14, "SetRestartMessageEnabled"}, {16, "SetOutOfFocusSuspendingEnabled"},
                  {19, "SetAlbumImageOrientation"}, {50, "SetHandlesRequestToDisplay"},
                  {62, "SetIdleTimeDetectionExtension"}, {65, "ReportUserIsActive"}, {68, "SetAutoSleepDisabled"},
-                 {100, "SetAlbumImageTakenNotificationEnabled"}, {110, "SetApplicationAlbumUserData"}})
+                 {100, "SetAlbumImageTakenNotificationEnabled"}, {110, "SetApplicationAlbumUserData"},
+                 {130, "SetRecordVolumeMuted"}})  // during cutscenes; screen recording is not supported
             stub(id, what);
         on(9, "GetLibraryAppletLaunchableEvent", [](IpcCtx& c) {
             // Signalled by the system once library applets can be launched; applications wait on it.

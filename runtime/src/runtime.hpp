@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdarg>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 
 #include "b3cpu.h"
@@ -15,7 +16,9 @@ void log(const char* fmt, ...);
 [[noreturn]] void fatal(CPU* c, const char* fmt, ...);
 void dump_cpu(CPU* c);
 
-// Function lookup across all recompiled modules.
+// Function lookup across all recompiled modules. load_game() loads the game library (the
+// recompiled code, b3game.dll / libb3game.so) and must succeed before init_dispatch().
+bool load_game(const std::filesystem::path& lib);
 void init_dispatch();
 
 // The one local user account (am, acc).
@@ -30,6 +33,7 @@ void install_crash_handler();
 struct Config {
     std::string romfs;     // romfs.bin
     std::string data_dir;  // writable: save/, sdcard/, gpu/
+    std::string game_lib;  // recompiled game code; default: b3game.dll / libb3game.so next to b3port
     uint64_t program_id = 0;
     b3::Settings settings;  // settings.ini (display mode, render resolution)
 };

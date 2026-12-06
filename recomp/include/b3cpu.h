@@ -47,18 +47,51 @@ typedef struct CPU {
 
 typedef void (*b3_fn)(CPU*);
 
+/* ---- linkage ----
+ * The recompiled game code is a shared library (b3game.dll / libb3game.so) built on the user's
+ * machine (B3_GAME). The runtime executable (b3port, B3_RUNTIME) exports the rt_* functions below
+ * and loads the library at start-up. Bump B3_ABI_VERSION whenever CPU, B3Module or an rt_*
+ * signature changes: the runtime refuses a game library built against another version. */
+#define B3_ABI_VERSION 1
+#if defined(B3_GAME) && defined(_WIN32)
+#define B3_RT_API __declspec(dllimport)
+#define B3_GAME_API __declspec(dllexport)
+#elif defined(B3_RUNTIME) && defined(_WIN32)
+#define B3_RT_API __declspec(dllexport)
+#define B3_GAME_API
+#elif defined(_WIN32)
+#define B3_RT_API
+#define B3_GAME_API
+#else
+#define B3_RT_API __attribute__((visibility("default")))
+#define B3_GAME_API __attribute__((visibility("default")))
+#endif
+
+/* One recompiled module: its load address and a sorted table of guest address -> function. */
+typedef struct B3Module {
+    const char* name;
+    uint64_t base;
+    const uint64_t* addrs;
+    b3_fn const* ptrs;
+    const uint64_t* count;
+} B3Module;
+/* Exported by the game library: returns its module table and writes the module count and the
+ * B3_ABI_VERSION it was built with. */
+#define B3_GAME_ENTRY "b3_game_modules"
+typedef const B3Module* (*b3_game_modules_fn)(int* count, int* abi_version);
+
 /* ---- provided by the runtime ---- */
-void rt_call(CPU* c, uint64_t target);     /* indirect call (BLR) */
-void rt_dispatch(CPU* c, uint64_t target); /* indirect/unknown tail jump */
-void rt_unimpl(CPU* c, uint64_t pc, uint32_t insn);
-void rt_svc(CPU* c, uint32_t imm, uint64_t pc);
-void rt_brk(CPU* c, uint32_t imm, uint64_t pc);
-uint64_t rt_cntpct(CPU* c);
-uint64_t rt_sysreg_read(CPU* c, uint32_t key, uint64_t pc);
-void rt_sysreg_write(CPU* c, uint32_t key, uint64_t value, uint64_t pc);
+B3_RT_API void rt_call(CPU* c, uint64_t target);     /* indirect call (BLR) */
+B3_RT_API void rt_dispatch(CPU* c, uint64_t target); /* indirect/unknown tail jump */
+B3_RT_API void rt_unimpl(CPU* c, uint64_t pc, uint32_t insn);
+B3_RT_API void rt_svc(CPU* c, uint32_t imm, uint64_t pc);
+B3_RT_API void rt_brk(CPU* c, uint32_t imm, uint64_t pc);
+B3_RT_API uint64_t rt_cntpct(CPU* c);
+B3_RT_API uint64_t rt_sysreg_read(CPU* c, uint32_t key, uint64_t pc);
+B3_RT_API void rt_sysreg_write(CPU* c, uint32_t key, uint64_t value, uint64_t pc);
 
 /* ---- checking builds (b3recomp gen --check-calls): sp and x19-x29 must survive every call ---- */
-void rt_check_failed(CPU* c, const uint64_t* saved, uint64_t target, uint64_t ret);
+B3_RT_API void rt_check_failed(CPU* c, const uint64_t* saved, uint64_t target, uint64_t ret);
 B3_INLINE void b3_check_save(CPU* c, uint64_t* s) { memcpy(s, &c->x[19], 11 * 8); s[11] = c->sp; }
 #define B3_CHECK_BEGIN uint64_t chk[12]; b3_check_save(c, chk);
 #define B3_CHECK_END(target, ret) if (__builtin_expect(memcmp(chk, &c->x[19], 11 * 8) || chk[11] != c->sp, 0)) rt_check_failed(c, chk, target, ret);

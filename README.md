@@ -88,12 +88,21 @@ Known limitations:
   - Virtual/GOT tail calls become a dispatch.
   - Jumps to a loaded or passed-in address go through a small `switch` over the addresses the function computes itself (no data pointer points into a function body).
   - Only jumps whose target may be computed by arithmetic fall back to a `switch` over every instruction: 26 functions in `main`, 10 in `sdk`. That's correct but slow to compile.
-- Generated files are cut at content-defined boundaries, named after their first function, and declare only the functions they call. Adding or removing a function therefore recompiles one or two files. A clean build of the port takes about 3 minutes on 16 cores (`tools/build_port.py --opt 1` compiles the game code at `-O1`, about a third faster; its run-time effect is not measured yet).
+- Generated files are cut at content-defined boundaries, named after their first function, and declare only the functions they call. Adding or removing a function therefore recompiles one or two files. A clean build of the game library takes about 3 minutes on 16 cores, a rebuild with nothing changed under a second (`tools/build_port.py --opt 1` compiles the game code at `-O1`, about a third faster; its run-time effect is not measured yet).
 - `RET` is assumed to return to the C caller.
 
 ## Phase 4: runtime
 
-`runtime/` stands in for the Switch's operating system. `tools/build_port.py` recompiles every module (`rtld`, `main`, `subsdk0`, `sdk`) at its load address and builds the runtime together with the generated code. The result is `work/port/build/b3port`, built from your own dump and kept on your machine. Build Eden's GPU library first (see Phase 5).
+`runtime/` stands in for the Switch's operating system. `tools/build_port.py` recompiles every module (`rtld`, `main`, `subsdk0`, `sdk`) at its load address, builds the runtime and then the game library. Build Eden's GPU library first (see Phase 5).
+
+The port comes in two parts:
+- **`b3port`** (with `b3launcher`): the runtime. It contains no game code and is the same for everyone.
+- **`b3game.dll`** (`libb3game.so` on Linux): the recompiled game code, built from your own dump and kept on your machine. `b3port` loads it from its own folder at start-up (a `game <path>` line in `layout.txt` picks another file) and refuses one built for a different runtime ABI (`B3_ABI_VERSION` in `b3cpu.h`).
+
+`b3recomp build` builds the game library with nothing but `clang` and `lld-link` (`ld.lld` on Linux) and clang's own headers: no Visual Studio, Windows SDK, CMake or Ninja. The generated code includes only `b3cpu.h`; its `<string.h>` and `<math.h>` come from `recomp/include/freestanding/` and map to compiler builtins. The library imports the `rt_*` functions from `b3port.exe` (through `b3port.lib`, written by the runtime build) and `fma`/`fmaf` from Windows' own `ucrtbase.dll`. It compiles the largest files first, as many at a time as there are cores and GiB of free memory, and reuses objects that are up to date, so an interrupted build continues where it stopped. It looks for the tools in `--toolchain DIR`, then a `toolchain` folder next to `b3recomp`, `B3_LLVM_BIN`, `C:\Program Files\LLVM\bin` and `PATH`:
+```powershell
+recomp/build/b3recomp build work/port/gen work/port/build/b3game.dll --runtime-lib work/port/build/b3port.lib --obj-dir work/port/game-obj
+```
 
 ```powershell
 python tools/build_eden.py

@@ -20,23 +20,18 @@
 #include <ucontext.h>
 #endif
 
-extern "C" {
-typedef struct {
-    const char* name;
-    uint64_t base;
-    const uint64_t* addrs;
-    b3_fn const* ptrs;
-    const uint64_t* count;
-} B3Module;
-extern const B3Module b3_modules[];
-extern const int b3_module_count;
-}
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
 
 namespace rt {
 
 bool g_trace = false, g_trace_bt = false;
 static std::mutex g_log_mtx;
 static std::vector<std::pair<uint64_t, b3_fn>> g_fns;
+// Module table of the game library (b3game.dll / libb3game.so), set by load_game().
+static const B3Module* b3_modules = nullptr;
+static int b3_module_count = 0;
 
 void log(const char* fmt, ...) {
     std::lock_guard g(g_log_mtx);
@@ -97,6 +92,42 @@ void fatal(CPU* c, const char* fmt, ...) {
     dump_cpu(c);
     std::fflush(stderr);
     std::_Exit(1);
+}
+
+bool load_game(const std::filesystem::path& lib) {
+    const auto u8 = lib.u8string();
+    const std::string name(u8.begin(), u8.end());  // path::string() can throw on Windows
+    void* entry = nullptr;
+#ifdef _WIN32
+    // The library imports the rt_* functions from b3port.exe, which is already loaded.
+    HMODULE h = LoadLibraryExW(lib.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!h) {
+        log("cannot load the game library %s (error %lu); build it with tools/build_port.py", name.c_str(),
+            GetLastError());
+        return false;
+    }
+    entry = (void*)GetProcAddress(h, B3_GAME_ENTRY);
+#else
+    void* h = dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!h) {
+        log("cannot load the game library %s: %s", name.c_str(), dlerror());
+        return false;
+    }
+    entry = dlsym(h, B3_GAME_ENTRY);
+#endif
+    if (!entry) {
+        log("%s is not a game library (no %s)", name.c_str(), B3_GAME_ENTRY);
+        return false;
+    }
+    int abi = 0;
+    b3_modules = ((b3_game_modules_fn)entry)(&b3_module_count, &abi);
+    if (abi != B3_ABI_VERSION) {
+        log("%s was built for runtime ABI %d, this runtime is ABI %d: rebuild it with tools/build_port.py",
+            name.c_str(), abi, B3_ABI_VERSION);
+        return false;
+    }
+    log("[rt] game library %s", name.c_str());
+    return true;
 }
 
 void init_dispatch() {

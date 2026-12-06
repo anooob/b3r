@@ -18,6 +18,12 @@
 #include "platform.hpp"
 #include "runtime.hpp"
 
+#ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 using namespace rt;
 
 Config& rt::config() {
@@ -61,6 +67,8 @@ bool load_layout(const std::string& path, ProcessInfo& pi, std::vector<Module>& 
             std::getline(s >> std::ws, config().romfs);
         } else if (kind == "data") {
             std::getline(s >> std::ws, config().data_dir);
+        } else if (kind == "game") {
+            std::getline(s >> std::ws, config().game_lib);
         } else if (kind == "segment") {
             std::string name, off, size;
             Segment g;
@@ -96,6 +104,18 @@ bool load_module(const Module& m) {
     std::memcpy(memory().ptr(m.base), img.data(), img.size());
     log("[rt] loaded %-8s at 0x%llx (%zu KiB)", m.name.c_str(), (unsigned long long)m.base, img.size() >> 10);
     return true;
+}
+
+// The game library's default place: next to this executable.
+std::filesystem::path default_game_lib() {
+#ifdef _WIN32
+    wchar_t buf[32768];
+    DWORD n = GetModuleFileNameW(nullptr, buf, 32768);
+    std::filesystem::path exe(std::wstring(buf, n));
+    return exe.parent_path() / "b3game.dll";
+#else
+    return std::filesystem::read_symlink("/proc/self/exe").parent_path() / "libb3game.so";
+#endif
 }
 
 }  // namespace
@@ -135,6 +155,7 @@ int main(int argc, char** argv) {
     install_crash_handler();
     for (const Module& m : mods)
         if (!load_module(m)) return 1;
+    if (!load_game(config().game_lib.empty() ? default_game_lib() : std::filesystem::path(std::u8string(config().game_lib.begin(), config().game_lib.end())))) return 1;
     init_dispatch();
     return kernel().boot(mods.front().base, pi);
 }
