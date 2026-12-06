@@ -94,10 +94,10 @@ b3_fetch(VulkanHeaders KhronosGroup/Vulkan-Headers v1.4.345 GIT_SHALLOW ON EXCLU
 set(UPDATE_DEPS OFF CACHE BOOL "" FORCE)
 b3_fetch(VulkanUtilityLibraries KhronosGroup/Vulkan-Utility-Libraries v1.4.345 GIT_SHALLOW ON EXCLUDE_FROM_ALL)
 b3_fetch(VulkanMemoryAllocator GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator v3.3.0 GIT_SHALLOW ON EXCLUDE_FROM_ALL)
-# Cutscene video (NVDEC) is decoded on the CPU by FFmpeg 8.x. Put a development package at B3_FFMPEG_DIR
-# (include/, lib/ and bin/ with avcodec and avutil; see README); without one the decoder is a stub
-# and cutscenes stay black.
-set(B3_FFMPEG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../work/ffmpeg/sdk" CACHE PATH "FFmpeg 8.x development files")
+# Cutscene video (NVDEC) is decoded on the CPU by FFmpeg 8.x: avcodec and avutil with the VP9 decoder,
+# as tools/build_ffmpeg.py builds them into work/ffmpeg/vp9 (include/, lib/, bin/, share/b3/ with the
+# license). Without it the decoder is a stub and cutscenes stay black.
+set(B3_FFMPEG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../work/ffmpeg/vp9" CACHE PATH "FFmpeg 8.x development files")
 if (EXISTS "${B3_FFMPEG_DIR}/include/libavcodec/avcodec.h")
     set(B3_FFMPEG ON)
     message(STATUS "FFmpeg video decoder: ${B3_FFMPEG_DIR}")
@@ -142,9 +142,16 @@ if (B3_FFMPEG)
     set(FFmpeg_INCLUDE_DIR "${B3_FFMPEG_DIR}/include")
     if (WIN32)
         set(FFmpeg_LIBRARIES "${B3_FFMPEG_DIR}/lib/avcodec.lib;${B3_FFMPEG_DIR}/lib/avutil.lib")
+        # Next to b3gpu.dll, with FFmpeg's license and source information (share/b3/FFMPEG-*), which
+        # build_eden.py --package ships. Files of an earlier FFmpeg are removed first.
+        file(GLOB B3_FFMPEG_OLD "${CMAKE_CURRENT_BINARY_DIR}/avcodec-*.dll" "${CMAKE_CURRENT_BINARY_DIR}/avutil-*.dll"
+                                "${CMAKE_CURRENT_BINARY_DIR}/swresample-*.dll" "${CMAKE_CURRENT_BINARY_DIR}/FFMPEG-*")
+        if (B3_FFMPEG_OLD)
+            file(REMOVE ${B3_FFMPEG_OLD})
+        endif()
         file(GLOB B3_FFMPEG_DLLS "${B3_FFMPEG_DIR}/bin/avcodec-*.dll" "${B3_FFMPEG_DIR}/bin/avutil-*.dll"
-                                 "${B3_FFMPEG_DIR}/bin/swresample-*.dll")
-        file(COPY ${B3_FFMPEG_DLLS} DESTINATION "${CMAKE_CURRENT_BINARY_DIR}") # next to b3gpu.dll
+                                 "${B3_FFMPEG_DIR}/bin/swresample-*.dll" "${B3_FFMPEG_DIR}/share/b3/FFMPEG-*")
+        file(COPY ${B3_FFMPEG_DLLS} DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
     else()
         set(FFmpeg_LIBRARIES "-L${B3_FFMPEG_DIR}/lib;avcodec;avutil")
     endif()

@@ -202,6 +202,7 @@ extern "C" int b3gpu_init(const B3GpuHost* host) {
     }
     if (const char* f = std::getenv("B3_GPU_LOG")) {
         v.log_filter.SetValue(f); // for example "*:Info Service.NVDRV:Debug"
+        v.log_flush_line.SetValue(true); // every line reaches the file, even if the process is killed
     }
     Common::Log::Initialize();
     Common::Log::SetColorConsoleBackendEnabled(true);

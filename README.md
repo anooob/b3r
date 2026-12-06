@@ -193,7 +193,7 @@ Unimplemented commands stop the run with the service name, command id and argume
 |---|---|
 | `B3_RENDERER=null` | No GPU use at all |
 | `B3_GPU_DEBUG=1` | Vulkan validation; needs the Khronos validation layer installed, otherwise it does nothing |
-| `B3_GPU_LOG=<filter>` | Eden's log filter, for example `*:Error` |
+| `B3_GPU_LOG=<filter>` | Eden's log filter, for example `*:Error`; also writes every line to `<data>/gpu/log/eden_log.txt` at once |
 | `B3_TRACE=1` / `2` | Log kernel and IPC calls / also guest backtraces |
 | `B3_FULLSCREEN=1` | Start in fullscreen, whatever `settings.ini` says |
 | `B3_FPS=1` | Log the frame rate every second |
@@ -223,7 +223,7 @@ python tools/build_eden.py --package work/b3gpu-package
 
 `build_eden.py` also builds glslang from source, then Eden's `common`, `shader_recompiler` and `video_core` with clang-cl, and links them with its `nvdrv` and `nvnflinger` services into `b3gpu.dll` (`runtime/eden/CMakeLists.txt`, output in `work/eden-build`). The runtime uses it through [runtime/src/gpu/b3gpu.h](runtime/src/gpu/b3gpu.h).
 - **Fetched from source:** Boost, lz4, zstd, xbyak, zbic, sirit, SPIRV-Headers, Vulkan-Headers, Vulkan-Utility-Libraries, VulkanMemoryAllocator, and FFmpeg headers (only when no FFmpeg package is present).
-- **Video decoding (optional):** cutscenes are VP9, decoded on the CPU with Eden's FFmpeg decoder. Unpack an FFmpeg 8.x shared build with `include/`, `lib/` and `bin/`, for example `ffmpeg-n8.1.4-win64-lgpl-shared-8.1.zip` from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases), to `work/ffmpeg/sdk` (or set `B3_FFMPEG_DIR`), then run `build_eden.py`. It needs avcodec, avutil and swresample, plus the libswscale headers; the DLLs are copied next to `b3port.exe`. Without it the decoder is a stub and cutscenes stay black.
+- **Video decoding:** cutscenes are VP9, decoded on the CPU with Eden's FFmpeg decoder, which uses only avcodec and avutil. `tools/build_ffmpeg.py` builds a small FFmpeg for it: FFmpeg n8.1.4 from source, LGPL only, shared, with just the VP9 decoder, Windows threads and the SIMD assembly; everything else (other codecs, formats, filters, programs, network, hardware decoders) is left out. `avcodec-62.dll` and `avutil-60.dll` come to 2.8 MiB (the full BtbN build was 98 MiB). It installs into `work/ffmpeg/vp9` with FFmpeg's license files and `FFMPEG-SOURCE.txt` (source link and configure options), which the b3gpu package ships next to the DLLs. `build_eden.py` runs it when `work/ffmpeg/vp9` is missing; `--package` refuses a b3gpu without FFmpeg unless `--no-ffmpeg` is given. It needs [MSYS2](https://www.msys2.org/) for FFmpeg's configure and make (`winget install MSYS2.MSYS2`, then in MSYS2: `pacman -S --needed make nasm diffutils pkgconf`; another location: `B3_MSYS2`) and the MSVC build tools. Without FFmpeg the decoder is a stub and cutscenes stay black.
 - **Video decoding on Linux:** set `B3_FFMPEG_DIR` to a prefix with FFmpeg 8.x headers and libraries; untested.
 - **Window:** Win32 only (`runtime/eden/glue/window_win32.cpp`). There is no Linux window backend yet, and nothing has been run on Linux.
 - **Device loss:** the process exits at once if the GPU device is lost, and the Vulkan driver pipeline cache is off.
