@@ -109,7 +109,7 @@ void check(State& st) {
     if (!fs::exists(st.paths.layout, ec))
         st.problems.push_back("layout.txt is missing: " + u8(st.paths.layout) + " (run tools/build_port.py)");
     else if (st.paths.romfs.empty() || !fs::exists(st.paths.romfs, ec))
-        st.problems.push_back("RomFS image not found (run tools/b3.py extract <nsp> --romfs-image)");
+        st.problems.push_back("RomFS image not found (run: b3setup extract <game.nsp> --romfs-image)");
 }
 
 void find_displays(State& st) {

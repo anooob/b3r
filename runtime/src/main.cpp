@@ -85,7 +85,7 @@ bool load_layout(const std::string& path, ProcessInfo& pi, std::vector<Module>& 
 bool load_module(const Module& m) {
     std::ifstream f(m.image, std::ios::binary);
     if (!f) {
-        log("cannot open %s (run tools/b3.py extract first)", m.image.c_str());
+        log("cannot open %s (run b3setup extract first)", m.image.c_str());
         return false;
     }
     std::vector<char> img((std::istreambuf_iterator<char>(f)), {});

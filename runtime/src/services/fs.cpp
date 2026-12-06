@@ -73,7 +73,7 @@ class RomStorage : public ServiceObject {
 public:
     RomStorage() : ServiceObject("fsp:IStorage(RomFS)") {
         f_ = std::fopen(config().romfs.c_str(), "rb");
-        if (!f_) fatal(current_cpu(), "cannot open RomFS image %s (run: python tools/b3.py extract <nsp> --romfs-image)", config().romfs.c_str());
+        if (!f_) fatal(current_cpu(), "cannot open RomFS image %s (run: b3setup extract <game.nsp> --romfs-image)", config().romfs.c_str());
         size_ = (int64_t)fs::file_size(config().romfs);
         log("[fs] RomFS image %s (%lld MiB)", config().romfs.c_str(), (long long)(size_ >> 20));
         on(0, "Read", [this](IpcCtx& c) {

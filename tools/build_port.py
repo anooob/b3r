@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Build the native port from the user's own extracted dump.
+"""Build the native port from the user's own extracted dump (developer workflow).
 
-1. Lay out the modules (rtld, main, subsdk*, sdk) contiguously in guest memory.
-2. Recompile each module at its load address (b3recomp gen --base --module).
-3. Write the module registry (modules.c) and the runtime layout file (layout.txt).
-4. Build the runtime (b3port, b3launcher) with CMake/Ninja. It contains no game code.
-5. Build the game library (b3game.dll / libb3game.so) from the generated code with
-   `b3recomp build`, which needs only clang and lld (incremental).
+1. Build the recompiler (b3recomp) and the runtime (b3port, b3launcher, b3setup) with CMake/Ninja.
+   Neither contains game code.
+2. `b3setup layout`: lay out the modules (rtld, main, subsdk*, sdk) in guest memory and write
+   layout.txt and gen/modules.c.
+3. `b3recomp gen`: recompile each module at its load address.
+4. `b3recomp build`: build the game library (b3game.dll / libb3game.so) with only clang and lld.
 
+An end user's setup does steps 2-4 (and the extraction) with `b3setup install`.
 Everything game-derived goes to work/port/ (git-ignored).
 """
 import argparse
-import json
 import os
 import shutil
 import subprocess
@@ -19,11 +19,6 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXE = ".exe" if os.name == "nt" else ""
-PAGE = 0x1000
-
-# Horizon memory state types reported by svcQueryMemory
-STATE_CODE, STATE_CODE_DATA = 0x03, 0x04
-PERM_R, PERM_RW, PERM_RX = 1, 3, 5
 
 
 def find_tool(name, extra_dirs=()):
@@ -37,17 +32,10 @@ def find_tool(name, extra_dirs=()):
     return p
 
 
-def module_order(names):
-    subs = sorted(n for n in names if n.startswith("subsdk"))
-    order = [n for n in ("rtld", "main") if n in names] + subs + [n for n in ("sdk",) if n in names]
-    return order
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--analysis", default=os.path.join(ROOT, "work", "analysis"))
     ap.add_argument("--out", default=os.path.join(ROOT, "work", "port"))
-    ap.add_argument("--base", type=lambda s: int(s, 0), default=0x80000000)
     ap.add_argument("--skip-gen", action="store_true", help="reuse generated code, only rebuild")
     ap.add_argument("--opt", choices=["0", "1", "2", "3"], default="2",
                     help="optimisation level of the recompiled game code (1 builds about a third faster; "
@@ -71,63 +59,7 @@ def main():
     if not os.path.isfile(os.path.join(ROOT, "work", "eden-build", "b3gpu.lib" if os.name == "nt" else "libb3gpu.so")):
         sys.exit("build the GPU library first: python tools/build_eden.py")
 
-    names = [f[: -len(".image.bin")] for f in os.listdir(a.analysis) if f.endswith(".image.bin")]
-    order = module_order(names)
-    npdm = json.load(open(os.path.join(a.analysis, "main.npdm.json")))
-    gen_root = os.path.join(a.out, "gen")
-    os.makedirs(gen_root, exist_ok=True)
-
-    layout = [f"process 0x{npdm['main_thread_stack_size']:X} {npdm['main_thread_priority']} "
-              f"{npdm['main_thread_core']} 0x{npdm['program_id']}"]
-    registry = []
-    cur = a.base
-    for name in order:
-        info = json.load(open(os.path.join(a.analysis, f"{name}.json")))
-        base = cur
-        image = os.path.abspath(os.path.join(a.analysis, f"{name}.image.bin"))
-        layout.append(f"module {name} 0x{base:X} {image}")
-        segs = {s["name"]: s for s in info["segments"]}
-        text, ro, data = segs["text"], segs["rodata"], segs["data"]
-        layout.append(f"segment {name} 0x{text['mem_offset']:X} 0x{ro['mem_offset'] - text['mem_offset']:X} {PERM_RX} {STATE_CODE}")
-        layout.append(f"segment {name} 0x{ro['mem_offset']:X} 0x{data['mem_offset'] - ro['mem_offset']:X} {PERM_R} {STATE_CODE}")
-        layout.append(f"segment {name} 0x{data['mem_offset']:X} 0x{info['image_size'] - data['mem_offset']:X} {PERM_RW} {STATE_CODE_DATA}")
-        cur = (base + info["image_size"] + PAGE - 1) & ~(PAGE - 1)
-        registry.append((name, base))
-
-        if not a.skip_gen:
-            print(f"[gen] {name} at 0x{base:X}", flush=True)
-            extra = ["--all-entries"] if name == "rtld" else []  # rtld computes entry points at run time
-            if a.check_calls:
-                extra = extra + ["--check-calls"]
-            r = subprocess.run([recomp, "gen", image, os.path.join(a.analysis, f"{name}.functions.tsv"),
-                                os.path.join(gen_root, name), "--base", hex(base), "--module", name] + extra)
-            if r.returncode:
-                sys.exit("recompilation failed")
-
-    work = os.path.dirname(os.path.abspath(a.analysis))
-    layout.append(f"romfs {os.path.join(work, 'romfs.bin')}")
-    layout.append(f"data {os.path.join(work, 'userdata')}")
-    with open(os.path.join(a.out, "layout.txt"), "w", newline="\n") as f:
-        f.write("\n".join(layout) + "\n")
-    # Module table of the game library; the runtime gets it through b3_game_modules().
-    mods = ['#include "b3cpu.h"']
-    for name, _ in registry:
-        mods.append(f"extern const uint64_t b3_fn_addrs_{name}[]; extern b3_fn const b3_fn_ptrs_{name}[]; extern const uint64_t b3_fn_count_{name};")
-    mods.append("static const B3Module modules[] = {")
-    for name, base in registry:
-        mods.append(f'    {{"{name}", 0x{base:X}ull, b3_fn_addrs_{name}, b3_fn_ptrs_{name}, &b3_fn_count_{name}}},')
-    mods.append("};")
-    mods += ["B3_GAME_API const B3Module* b3_game_modules(int* count, int* abi_version) {",
-             f"    *count = {len(registry)};",
-             "    *abi_version = B3_ABI_VERSION;",
-             "    return modules;",
-             "}"]
-    content = "\n".join(mods) + "\n"
-    mpath = os.path.join(gen_root, "modules.c")
-    if not os.path.isfile(mpath) or open(mpath).read() != content:
-        with open(mpath, "w", newline="\n") as f:
-            f.write(content)
-
+    # 1. Runtime (b3port, b3launcher, b3setup): no game code in it.
     build = os.path.join(a.out, "build")
     if not os.path.isfile(os.path.join(build, "CMakeCache.txt")):
         clang = find_tool("clang", llvm)
@@ -145,6 +77,30 @@ def main():
     r = subprocess.run([cmake, "--build", build])
     if r.returncode:
         sys.exit("runtime build failed")
+
+    # 2. Layout (layout.txt, gen/modules.c) from the analysis, by b3setup like an end user's setup.
+    setup = os.path.join(build, "b3setup" + EXE)
+    if subprocess.run([setup, "layout", "--analysis", a.analysis, "--port", a.out]).returncode:
+        sys.exit("b3setup layout failed")
+    gen_root = os.path.join(a.out, "gen")
+    mods = []
+    with open(os.path.join(a.out, "layout.txt"), encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("module "):
+                _, name, base, image = line.rstrip("\n").split(" ", 3)
+                mods.append((name, int(base, 16), image))
+
+    # 3. Recompile each module at its load address (skipped when its gen.stamp is current).
+    if not a.skip_gen:
+        for name, base, image in mods:
+            print(f"[gen] {name} at 0x{base:X}", flush=True)
+            extra = ["--all-entries"] if name == "rtld" else []  # rtld computes entry points at run time
+            if a.check_calls:
+                extra = extra + ["--check-calls"]
+            r = subprocess.run([recomp, "gen", image, os.path.join(a.analysis, f"{name}.functions.tsv"),
+                                os.path.join(gen_root, name), "--base", hex(base), "--module", name] + extra)
+            if r.returncode:
+                sys.exit("recompilation failed")
 
     # The game library needs only clang and lld (b3recomp finds them like this script does).
     print("[build] game library (a full build takes about 3 minutes on 16 cores)", flush=True)

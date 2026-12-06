@@ -13,43 +13,48 @@ recognise a supported build.
 
 ## Phase 1: verify and extract your dump
 
+`b3setup` (C++, in `setup/`, built with the runtime into `work/port/build/`) does everything from the dump to the recompiler's inputs. It needs no Python and no hactool. Before the runtime is built it can also be built on its own: `cmake -S setup -B setup/build -G Ninja -DCMAKE_CXX_COMPILER=clang++`, then `cmake --build setup/build`.
+
 Requirements:
-- Python 3.9+ (standard library only; `pip install lz4` makes NSO decompression faster)
-- [hactoolnet](https://github.com/Thealexbarney/LibHac/releases) or hactool. Put the exe in `bin/` (git-ignored); it's found automatically. Alternatively put it on `PATH` or pass `--hactool PATH`.
-- `prod.keys` dumped from **your own** console (e.g. with Lockpick_RCM). This build uses
-  key generation 11, so the file must contain `header_key` and `master_key_0a`.
-- About 17 GiB free for the temporary NCA copy (about 31 GiB with `--romfs`)
+- `prod.keys` dumped from **your own** console (e.g. with Lockpick_RCM). This build uses key generation 11, so the file must contain `header_key` and `master_key_0a` (or `key_area_key_application_0a`). The default place is `~/.switch/prod.keys`; `--keys FILE` picks another. The keys are read where they are, never copied, and no key value is printed.
+- About 15 GiB free for the RomFS image.
 
 ```powershell
-python tools/b3.py inspect "bayonetta 3/Bayonetta 3 [01004A4010FEA000][v0](Conv).nsp"
+work/port/build/b3setup inspect "bayonetta 3/Bayonetta 3 [01004A4010FEA000][v0](Conv).nsp"
 ```
 ```powershell
-python tools/b3.py verify "bayonetta 3/Bayonetta 3 [01004A4010FEA000][v0](Conv).nsp"
+work/port/build/b3setup verify "bayonetta 3/Bayonetta 3 [01004A4010FEA000][v0](Conv).nsp"
 ```
 ```powershell
-python tools/b3.py extract "bayonetta 3/Bayonetta 3 [01004A4010FEA000][v0](Conv).nsp" --keys path/to/prod.keys
+work/port/build/b3setup extract "bayonetta 3/Bayonetta 3 [01004A4010FEA000][v0](Conv).nsp" --romfs-image
 ```
 
-`extract` does the following:
-1. Copies the Program NCA out of the NSP and hashes it while copying. It refuses to continue on a mismatch.
-2. Runs hactoolnet to decrypt ExeFS (and RomFS with `--romfs`), then deletes the temporary NCA.
-3. Analyses every ExeFS file into `work/analysis/`:
+`extract` does the following, reading straight from the NSP (no temporary copy of the NCA):
+1. Finds the supported build in `manifests/` by the Program NCA's content ID and size.
+2. Decrypts the NCA header (AES-XTS with `header_key`), checks each section header's hash and decrypts the key area.
+3. Decrypts the ExeFS (AES-CTR), checks its SHA-256 hash table, and writes the files to `work/exefs/`.
+4. Analyses every ExeFS file into `work/analysis/` and checks the NSO segment hashes and the ExeFS hashes pinned in the manifest:
    - `<nso>.image.bin`: flat, unrelocated memory image (text | rodata | data | bss)
    - `<nso>.json`: segments, build ID, MOD0, dynamic section, relocation counts
    - `<nso>.symbols.tsv`: dynamic symbols (cross-module imports and exports, mangled)
    - `main.npdm.json`: allowed system calls and services, thread and memory settings
-4. On the first run, pins the ExeFS hashes and build IDs into the manifest. Later runs check against them.
+5. With `--romfs-image`, decrypts the RomFS image to `work/romfs.bin` (about 2 minutes). A stamp next to it skips this when it is already there.
 
-`analyse <exefs-dir>` re-runs step 3 alone.
+`b3setup analyse <exefs-dir>` re-runs step 4 alone. Titlekey-encrypted (eShop-style) dumps are not supported yet.
+
+The Python tools in `tools/b3.py` did the same with hactool and are kept for developer reports (below). The C++ version writes byte-identical files.
 
 ## Phase 2: code analysis
 
 ```powershell
-python tools/b3.py code
+work/port/build/b3setup code
 ```
 
-For every module it writes the following into `work/analysis/`:
-- `<mod>.functions.tsv`: every function, with its bounds, how it was found (unwind table, symbol, PLT stub, call target, pointer in data), name, and call statistics
+It writes `<mod>.functions.tsv` into `work/analysis/` for every module: every function, with its bounds, how it was found (unwind table, symbol, PLT stub, call target, pointer in data), name, and call statistics. The recompiler reads this file.
+
+**Everything at once:** `b3setup install <game.nsp>` runs extract (with the RomFS image), code and layout, then `b3recomp gen` and `b3recomp build`, and puts `b3game.dll` next to `b3setup`. This is the end user's setup; the launcher will run it. Options: `--keys`, `--work DIR` (default `work`), `--runtime DIR` (where `b3port` is; default the folder of `b3setup`), `--recomp EXE`, `--opt N`.
+
+Developer reports (Python): `python tools/b3.py code` also writes:
 - `<mod>.code.json`: instruction-class counts, system registers, syscall sites, which imports are called most, indirect-branch statistics, coverage gaps
 - `<mod>.ghidra_symbols.txt`: for Ghidra's `ImportSymbolsScript.py`. Load `<mod>.image.bin` as raw `AARCH64:LE:64:v8A` at base 0 so the addresses line up.
 - `PHASE2_SUMMARY.md`: overview of all modules
@@ -160,7 +165,7 @@ What the runtime has so far:
 - `mm:u`: video clock requests.
 - `nvdrv`, `vi`: handled by Eden's code in `b3gpu`.
 - `fsp-srv`:
-  - RomFS from `work/romfs.bin`; extract it with `python tools/b3.py extract <nsp> --romfs-image`.
+  - RomFS from `work/romfs.bin`; extract it with `b3setup extract <nsp> --romfs-image`.
   - Save data and SD card as folders in `work/userdata/`.
 
 Unimplemented commands stop the run with the service name, command id and arguments. Set `B3_LENIENT=1` to let them return success instead, for exploration only.

@@ -1,0 +1,405 @@
+// b3setup: turns the user's own dump into everything the port needs, without Python or hactool.
+//
+//   b3setup inspect <game.nsp>                     list the contents and match a supported build
+//   b3setup verify  <game.nsp>                     SHA-256 every pinned NCA against the manifest
+//   b3setup extract <game.nsp> [--keys F] [--out DIR] [--romfs-image]
+//                   decrypt the ExeFS (and the RomFS image) and analyse it into DIR/analysis
+//   b3setup analyse <exefs-dir> [--out DIR]        re-run the ExeFS analysis on extracted files
+//   b3setup code    [--analysis DIR] [modules...]  find every function (<mod>.functions.tsv)
+//   b3setup layout  [--analysis DIR] [--port DIR]  write layout.txt and gen/modules.c
+//   b3setup install <game.nsp> [--keys F] [--work DIR] [--runtime DIR] [--recomp EXE] [--opt N]
+//                   all of the above, then `b3recomp gen` and `b3recomp build` into the runtime
+//                   folder (default: the folder of b3setup, where b3port is)
+// Common: --manifests DIR (default: manifests/ next to b3setup or in a parent folder).
+//
+// prod.keys is read where the user keeps it (default ~/.switch/prod.keys) and never copied; no key
+// value is printed or written anywhere.
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <format>
+#include <set>
+
+#include "analysis.hpp"
+#include "crypto.hpp"
+#include "nca.hpp"
+
+#ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shellapi.h>
+#else
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char** environ;
+#endif
+
+using namespace b3s;
+
+namespace {
+
+constexpr uint64_t GiB = 1ull << 30;
+
+struct Args {
+    std::vector<std::string> pos;
+    std::map<std::string, std::string> opt;
+    std::set<std::string> flags;
+    std::string get(const std::string& k, const std::string& def = "") const {
+        auto it = opt.find(k);
+        return it == opt.end() ? def : it->second;
+    }
+};
+
+std::vector<std::string> utf8_args(int argc, char** argv) {
+#ifdef _WIN32
+    std::vector<std::string> r;
+    int n = 0;
+    if (LPWSTR* w = CommandLineToArgvW(GetCommandLineW(), &n)) {
+        for (int i = 0; i < n; i++) {
+            int len = WideCharToMultiByte(CP_UTF8, 0, w[i], -1, nullptr, 0, nullptr, nullptr);
+            std::string s(len > 0 ? len - 1 : 0, '\0');
+            if (len > 1) WideCharToMultiByte(CP_UTF8, 0, w[i], -1, s.data(), len, nullptr, nullptr);
+            r.push_back(std::move(s));
+        }
+        LocalFree(w);
+        return r;
+    }
+#endif
+    return std::vector<std::string>(argv, argv + argc);
+}
+
+fs::path self_dir(const std::string& argv0) {
+#ifdef _WIN32
+    wchar_t buf[32768];
+    DWORD n = GetModuleFileNameW(nullptr, buf, 32768);
+    if (n) return fs::path(std::wstring(buf, n)).parent_path();
+#endif
+    return fs::absolute(upath(argv0)).parent_path();
+}
+
+std::string quote(const std::string& a) {
+    if (!a.empty() && a.find_first_of(" \t\"") == std::string::npos) return a;
+    std::string q = "\"";
+    size_t bs = 0;
+    for (char ch : a) {
+        if (ch == '\\') { bs++; continue; }
+        if (ch == '"') q.append(bs * 2 + 1, '\\');
+        else q.append(bs, '\\');
+        bs = 0;
+        q += ch;
+    }
+    q.append(bs * 2, '\\');
+    return q + "\"";
+}
+
+// Runs a program with this console's output; returns its exit code (-1: could not start).
+int run(const std::vector<std::string>& args) {
+    std::fflush(stdout);
+    std::fflush(stderr);
+#ifdef _WIN32
+    std::string cmd;
+    for (const auto& a : args) cmd += (cmd.empty() ? "" : " ") + quote(a);
+    std::wstring wcmd = upath(cmd).wstring(), app = upath(args[0]).wstring();
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(app.c_str(), wcmd.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) return -1;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return (int)code;
+#else
+    std::vector<char*> argv;
+    for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+    argv.push_back(nullptr);
+    pid_t pid;
+    if (posix_spawn(&pid, args[0].c_str(), nullptr, nullptr, argv.data(), environ) != 0) return -1;
+    int st = 0;
+    waitpid(pid, &st, 0);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : 128;
+#endif
+}
+
+struct Game {
+    std::unique_ptr<File> file;
+    std::vector<Pfs0Entry> entries;
+    std::vector<Manifest> manifests;
+    const Manifest* m = nullptr;
+};
+
+Game open_game(const std::string& path, const Args& a, const fs::path& self) {
+    Game g;
+    g.file = std::make_unique<File>(upath(path));
+    g.entries = read_pfs0(*g.file);
+    fs::path mdir = a.opt.count("manifests") ? upath(a.get("manifests")) : find_manifest_dir(self);
+    g.manifests = load_manifests(mdir);
+    if (g.manifests.empty()) throw Error("no manifests found (pass --manifests DIR)");
+    g.m = match_manifest(g.manifests, g.entries);
+    return g;
+}
+
+int cmd_inspect(const Args& a, const fs::path& self) {
+    Game g = open_game(a.pos.at(1), a, self);
+    std::printf("%s\n  %zu entries:\n", a.pos[1].c_str(), g.entries.size());
+    bool ticket = false;
+    for (const auto& e : g.entries) {
+        std::printf("    %-44s %14llu bytes\n", e.name.c_str(), (unsigned long long)e.size);
+        if (e.name.size() > 4 && e.name.ends_with(".tik")) ticket = true;
+    }
+    std::printf("\n  ticket present: %s\n", ticket ? "yes (titlekey crypto)" : "no (standard crypto: prod.keys is enough)");
+    if (g.m)
+        std::printf("  known build: %s [%s] v%lld  (%s)\n", g.m->title().c_str(), g.m->title_id().c_str(),
+                    (long long)g.m->version(), u8(g.m->path.filename()).c_str());
+    else
+        std::printf("  known build: NO MATCH. This dump is not a build the project supports.\n");
+    return 0;
+}
+
+int cmd_verify(const Args& a, const fs::path& self) {
+    Game g = open_game(a.pos.at(1), a, self);
+    if (!g.m) throw Error("this game file does not match any known build in manifests/");
+    std::printf("Verifying against %s\n", u8(g.m->path.filename()).c_str());
+    bool ok = true;
+    for (const Json& c : g.m->j.at("contents").arr) {
+        const std::string type = c.at("type").s;
+        const Pfs0Entry* e = find_entry(c, g.entries);
+        if (!e) { std::printf("  %-18s MISSING\n", type.c_str()); ok = false; continue; }
+        if (c.at("sha256").kind != Json::Str) { std::printf("  %-18s present (not pinned)\n", type.c_str()); continue; }
+        Sha256 h;
+        Progress prog(type);
+        Bytes buf(8 << 20);
+        for (uint64_t done = 0; done < e->size;) {
+            size_t n = (size_t)std::min<uint64_t>(buf.size(), e->size - done);
+            g.file->read(e->offset + done, buf.data(), n);
+            h.update(buf.data(), n);
+            done += n;
+            if (e->size > (64ull << 20)) prog(done, e->size);
+        }
+        if (h.hex_digest() == c.at("sha256").s && (int64_t)e->size == c.at("size").i) std::printf("  %-18s OK\n", type.c_str());
+        else {
+            std::printf("  %-18s differs from official hash (normal for converted dumps; `extract` verifies the decrypted content)\n", type.c_str());
+            ok = false;
+        }
+    }
+    if (!ok) throw Error("verification failed: this dump is modified, damaged, or a different build");
+    std::printf("All pinned contents match.\n");
+    return 0;
+}
+
+// Decrypts the RomFS image to `out` (through a temporary file), unless a stamp shows it is there.
+void write_romfs(const Nca& nca, const std::string& nca_name, const fs::path& out) {
+    const NcaSection* s = nca.find_section(0, 3);
+    if (!s) throw Error("the Program NCA has no RomFS");
+    auto [off, size] = nca.romfs_region(*s);
+    const std::string stamp = std::format("{} 0x{:X} 0x{:X}\n", nca_name, off, size);
+    fs::path stamp_path = out;
+    stamp_path += ".stamp";
+    std::error_code ec;
+    if (fs::exists(out, ec) && fs::file_size(out, ec) == size && read_text(stamp_path) == stamp) {
+        std::printf("  RomFS image is up to date (%s)\n", u8(out).c_str());
+        return;
+    }
+    fs::remove(stamp_path, ec);
+    fs::path tmp = out;
+    tmp += ".tmp";
+    {
+        std::FILE* f;
+#ifdef _WIN32
+        f = _wfopen(tmp.c_str(), L"wb");
+#else
+        f = std::fopen(tmp.c_str(), "wb");
+#endif
+        if (!f) throw Error("cannot write " + u8(tmp));
+        Bytes buf(32 << 20);
+        Progress prog("RomFS");
+        for (uint64_t done = 0; done < size;) {
+            size_t n = (size_t)std::min<uint64_t>(buf.size(), size - done);
+            nca.read(*s, off + done, buf.data(), n);
+            if (std::fwrite(buf.data(), 1, n, f) != n) {
+                std::fclose(f);
+                throw Error("cannot write " + u8(tmp) + " (disk full?)");
+            }
+            done += n;
+            prog(done, size);
+        }
+        if (std::fclose(f) != 0) throw Error("cannot write " + u8(tmp));
+    }
+    fs::rename(tmp, out);
+    write_text(stamp_path, stamp);
+}
+
+int cmd_extract(const Args& a, const fs::path& self, bool romfs) {
+    Game g = open_game(a.pos.at(1), a, self);
+    if (!g.m) throw Error("this game file does not match any known build in manifests/");
+    const Json* prog = g.m->content("Program");
+    const Pfs0Entry* pe = prog ? find_entry(*prog, g.entries) : nullptr;
+    if (!pe) throw Error("Program NCA not found in the game file");
+
+    const fs::path keys_path = a.opt.count("keys") ? upath(a.get("keys")) : default_keys_path();
+    Keys keys = Keys::load(keys_path);
+    if (auto miss = keys.missing_for(g.m->key_generation()); !miss.empty()) {
+        std::string s;
+        for (auto& k : miss) s += (s.empty() ? "" : ", ") + k;
+        throw Error(u8(keys_path) + " is missing: " + s);
+    }
+
+    const fs::path out = fs::absolute(upath(a.get("out", "work")));
+    fs::create_directories(out);
+    const uint64_t need = (romfs ? pe->size : 0) + GiB;
+    if (uint64_t free = fs::space(out).available; free < need)
+        throw Error(std::format("not enough free space in {}: need ~{:.1f} GiB, have {:.1f} GiB", u8(out), need / (double)GiB, free / (double)GiB));
+
+    std::printf("[1/3] Decrypting the ExeFS of %s v%lld\n", g.m->title().c_str(), (long long)g.m->version());
+    Nca nca(*g.file, pe->offset, pe->size, keys);
+    if (nca.content_type() != 0) throw Error("the Program NCA is not a program");
+    auto exefs = nca.read_exefs();
+    fs::create_directories(out / "exefs");
+    for (auto& [name, data] : exefs) write_file(out / "exefs" / upath(name), data);
+
+    std::printf("[2/3] Analysing the ExeFS\n");
+    Json files = analyse_exefs(exefs, out / "analysis");
+    std::string bad;
+    for (auto& [name, rec] : files.obj)
+        if (const Json* f = rec.find("segment_hash_failures"); f && !f->arr.empty()) bad += (bad.empty() ? "" : ", ") + name;
+    if (!bad.empty()) throw Error("NSO segment hashes failed in: " + bad + "; the dump is damaged or modified");
+    if (const Json* pins = g.m->j.find("exefs")) {
+        std::string diff;
+        for (auto& [name, pin] : pins->obj) {
+            const Json* rec = files.find(name);
+            if (!rec || rec->at("sha256").s != pin.at("sha256").s) diff += (diff.empty() ? "" : ", ") + name;
+        }
+        if (!diff.empty()) throw Error("ExeFS files differ from the pinned manifest: " + diff);
+        std::printf("  ExeFS matches the pinned manifest\n");
+    } else {
+        std::printf("  warning: %s pins no ExeFS hashes\n", u8(g.m->path.filename()).c_str());
+    }
+    Json report = Json::object();
+    report["exefs"] = files;
+    report["title_id"] = g.m->title_id();
+    report["version"] = g.m->version();
+    write_text(out / "extract_report.json", report.dump());
+
+    if (romfs) {
+        std::printf("[3/3] Decrypting the RomFS image\n");
+        write_romfs(nca, prog->at("id").s, out / "romfs.bin");
+    }
+    std::printf("Done. Output in %s\n", u8(out).c_str());
+    return 0;
+}
+
+fs::path find_recomp(const Args& a, const fs::path& self) {
+    if (a.opt.count("recomp")) return upath(a.get("recomp"));
+#ifdef _WIN32
+    const char* exe = "b3recomp.exe";
+#else
+    const char* exe = "b3recomp";
+#endif
+    std::error_code ec;
+    if (fs::is_regular_file(self / exe, ec)) return self / exe;
+    for (fs::path d = self; !d.empty() && d.parent_path() != d; d = d.parent_path())
+        if (fs::is_regular_file(d / "recomp" / "build" / exe, ec)) return d / "recomp" / "build" / exe;
+    throw Error("b3recomp not found (pass --recomp PATH)");
+}
+
+int cmd_install(const Args& a, const fs::path& self) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const fs::path work = fs::absolute(upath(a.get("work", "work")));
+    const fs::path runtime = a.opt.count("runtime") ? fs::absolute(upath(a.get("runtime"))) : self;
+    const fs::path recomp = find_recomp(a, self);
+#ifdef _WIN32
+    const fs::path lib = runtime / "b3game.dll", runtime_lib = runtime / "b3port.lib";
+#else
+    const fs::path lib = runtime / "libb3game.so", runtime_lib = runtime / "b3port";
+#endif
+    std::error_code ec;
+    if (!fs::exists(runtime_lib, ec)) throw Error("the runtime is missing: " + u8(runtime_lib));
+
+    Args ea = a;
+    ea.opt["out"] = u8(work);
+    cmd_extract(ea, self, true);
+
+    std::printf("Finding functions\n");
+    analyse_code(work / "analysis");
+    const fs::path port = work / "port";
+    auto mods = write_layout(work / "analysis", port, work / "romfs.bin", work / "userdata");
+    fs::create_directories(work / "userdata");
+
+    std::printf("Recompiling\n");
+    for (const auto& m : mods) {
+        std::printf("[gen] %s at 0x%llX\n", m.name.c_str(), (unsigned long long)m.base);
+        std::vector<std::string> args = {u8(recomp), "gen", u8(m.image), u8(m.functions), u8(port / "gen" / m.name),
+                                         "--base", std::format("0x{:X}", m.base), "--module", m.name};
+        if (m.name == "rtld") args.push_back("--all-entries");  // rtld computes entry points at run time
+        if (run(args) != 0) throw Error("recompiling " + m.name + " failed");
+    }
+    std::printf("Building the game library\n");
+    if (run({u8(recomp), "build", u8(port / "gen"), u8(lib), "--runtime-lib", u8(runtime_lib), "--opt", a.get("opt", "2"),
+             "--obj-dir", u8(port / "game-obj")}) != 0)
+        throw Error("building the game library failed");
+    std::printf("\nReady to play (%.0f s). Layout: %s\n",
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), u8(port / "layout.txt").c_str());
+    return 0;
+}
+
+int usage() {
+    std::fprintf(stderr,
+                 "usage:\n"
+                 "  b3setup inspect <game.nsp>\n"
+                 "  b3setup verify <game.nsp>\n"
+                 "  b3setup extract <game.nsp> [--keys FILE] [--out DIR] [--romfs-image]\n"
+                 "  b3setup analyse <exefs-dir> [--out DIR]\n"
+                 "  b3setup code [--analysis DIR] [modules...]\n"
+                 "  b3setup layout [--analysis DIR] [--port DIR]\n"
+                 "  b3setup install <game.nsp> [--keys FILE] [--work DIR] [--runtime DIR] [--recomp EXE] [--opt N]\n"
+                 "  common: --manifests DIR\n");
+    return 2;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        const auto args = utf8_args(argc, argv);
+        Args a;
+        static const std::set<std::string> with_value = {"keys", "out", "analysis", "port", "work", "runtime", "recomp", "opt", "manifests"};
+        for (size_t i = 1; i < args.size(); i++) {
+            const std::string& s = args[i];
+            if (s.rfind("--", 0) == 0 && with_value.count(s.substr(2)) && i + 1 < args.size()) a.opt[s.substr(2)] = args[++i];
+            else if (s.rfind("--", 0) == 0) a.flags.insert(s.substr(2));
+            else a.pos.push_back(s);
+        }
+        if (a.pos.empty()) return usage();
+        const fs::path self = self_dir(args[0]);
+        const std::string& cmd = a.pos[0];
+        if (cmd == "inspect" && a.pos.size() >= 2) return cmd_inspect(a, self);
+        if (cmd == "verify" && a.pos.size() >= 2) return cmd_verify(a, self);
+        if (cmd == "extract" && a.pos.size() >= 2) return cmd_extract(a, self, a.flags.count("romfs-image") > 0);
+        if (cmd == "analyse" && a.pos.size() >= 2) {
+            std::map<std::string, Bytes> files;
+            for (const auto& de : fs::directory_iterator(upath(a.pos[1])))
+                if (de.is_regular_file()) files[u8(de.path().filename())] = read_file(de.path());
+            analyse_exefs(files, upath(a.get("out", "work/analysis")));
+            return 0;
+        }
+        if (cmd == "code") {
+            std::vector<std::string> mods(a.pos.begin() + 1, a.pos.end());
+            analyse_code(upath(a.get("analysis", "work/analysis")), mods);
+            return 0;
+        }
+        if (cmd == "layout") {
+            const fs::path an = fs::absolute(upath(a.get("analysis", "work/analysis")));
+            write_layout(an, upath(a.get("port", "work/port")), an.parent_path() / "romfs.bin", an.parent_path() / "userdata");
+            return 0;
+        }
+        if (cmd == "install" && a.pos.size() >= 2) return cmd_install(a, self);
+        return usage();
+    } catch (const std::exception& e) {
+        std::fflush(stdout);
+        std::fprintf(stderr, "error: %s\n", e.what());
+        return 1;
+    }
+}
