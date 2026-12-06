@@ -93,6 +93,7 @@ struct Setup {
 #endif
     Uint64 started = 0, tail_read = 0;
     bool cancelled = false;
+    bool paths_only = false;  // running `b3setup layout` (only a file moved), not `install`
     std::string last_line;  // the newest line of setup.log
 };
 
@@ -100,6 +101,9 @@ struct State {
     const char* layout_arg = nullptr;
     Paths paths;
     bool needs_setup = false;  // the setup screen instead of the settings
+    // What setup has to do: everything (first time), build the game code again (a new version of
+    // the port), or only point layout.txt at the game file or prod.keys where they are now.
+    enum class SetupKind { First, Rebuild, Paths } setup_kind = SetupKind::First;
     Setup setup;
     b3::Settings s;
     std::vector<Display> displays;
@@ -151,40 +155,46 @@ void find_paths(State& st, const char* layout_arg) {
     }
 }
 
-// Fills st.problems. Everything except a missing b3port is fixed by setting the game up (again).
+fs::path work_dir(const State& st) { return st.paths.layout.parent_path().parent_path(); }  // work/port/layout.txt
+
+// Fills st.problems. Everything except a missing b3port is fixed by setting the game up (again);
+// st.setup_kind says how much of it.
 void check(State& st) {
     st.problems.clear();
     st.needs_setup = false;
-    const auto setup_problem = [&](std::string p) {
+    bool first = false, rebuild = false, moved = false;
+    const auto setup_problem = [&](std::string p, bool& kind) {
         st.problems.push_back(std::move(p));
-        st.needs_setup = true;
+        st.needs_setup = kind = true;
     };
     std::error_code ec;
     if (!fs::exists(st.paths.port, ec))
         st.problems.push_back("b3port is missing next to the launcher: reinstall the port");
     if (!fs::exists(st.paths.game, ec)) {
-        setup_problem("the game is not set up yet");
+        setup_problem("the game is not set up yet", first);
     } else {
         // b3game.stamp, written by `b3recomp build`, starts with the ID of the recompiler that built
         // the library. A library from another version of the port has to be rebuilt.
-        std::string first;
-        if (std::ifstream f{fs::path(st.paths.game).replace_extension(".stamp")}) std::getline(f, first);
-        if (first != std::string("recomp ") + B3_RECOMP_ID)
-            setup_problem("the game code was built by another version of the port and has to be built again");
+        std::string line;
+        if (std::ifstream f{fs::path(st.paths.game).replace_extension(".stamp")}) std::getline(f, line);
+        if (line != std::string("recomp ") + B3_RECOMP_ID)
+            setup_problem("the game code was built by another version of the port and has to be built again", rebuild);
     }
     if (!fs::exists(st.paths.layout, ec)) {
-        if (!st.needs_setup) setup_problem("the game's setup is incomplete (no layout.txt): set it up again");
-    }
-    else if (!st.paths.game_file.empty()) {
+        if (!st.needs_setup) setup_problem("the game's setup is incomplete (no layout.txt): set it up again", first);
+    } else if (!st.paths.game_file.empty()) {
         // The game reads its data straight from the game file, with the key from prod.keys.
         if (!fs::is_regular_file(st.paths.game_file, ec))
-            setup_problem("the game file is missing: " + u8(st.paths.game_file) +
-                          " (moved or deleted? put it back, or select its new place)");
+            setup_problem("the game file is no longer where it was (moved, renamed or deleted)", moved);
         if (st.paths.keys.empty() || !fs::is_regular_file(st.paths.keys, ec))
-            setup_problem("prod.keys is missing: " + u8(st.paths.keys) +
-                          " (moved or deleted? put it back, or select its new place)");
+            setup_problem("prod.keys is no longer where it was (moved, renamed or deleted)", moved);
     } else if (st.paths.romfs.empty() || !fs::exists(st.paths.romfs, ec))
-        setup_problem("the game data (RomFS image) is missing");
+        setup_problem("the game data (RomFS image) is missing", first);
+    // Only a moved file: the game code is still good, so setup only writes a new layout.txt (from
+    // the analysis the first setup left in work/analysis).
+    st.setup_kind = first || (moved && !fs::is_directory(work_dir(st) / "analysis", ec)) ? State::SetupKind::First
+                    : rebuild                                                             ? State::SetupKind::Rebuild
+                                                                                          : State::SetupKind::Paths;
 }
 
 void find_displays(State& st) {
@@ -301,7 +311,6 @@ void help(const char* text) {
 }
 
 // ---------------------------------------------------------------- setup screen
-fs::path work_dir(const State& st) { return st.paths.layout.parent_path().parent_path(); }  // work/port/layout.txt
 fs::path setup_log(const State& st) { return work_dir(st) / "setup.log"; }
 
 // b3setup's messages start in lower case ("this file is an update ..."); show them as sentences.
@@ -435,8 +444,13 @@ void start_setup(State& st) {
     const std::string exe = u8(st.paths.exe_dir / "b3setup");
 #endif
     const std::string work = u8(work_dir(st)), runtime = u8(st.paths.exe_dir);
-    const char* args[] = {exe.c_str(), "install", su.game,           "--keys", su.keys, "--work", work.c_str(),
-                          "--runtime", runtime.c_str(), nullptr};
+    const std::string analysis = u8(work_dir(st) / "analysis"), port = u8(st.paths.layout.parent_path());
+    su.paths_only = st.setup_kind == State::SetupKind::Paths;
+    const char* install[] = {exe.c_str(), "install", su.game,           "--keys", su.keys, "--work", work.c_str(),
+                             "--runtime", runtime.c_str(), nullptr};
+    const char* layout[] = {exe.c_str(), "layout",           su.game, "--keys", su.keys, "--analysis",
+                            analysis.c_str(), "--port", port.c_str(), nullptr};
+    const char** args = su.paths_only ? layout : install;
     const SDL_PropertiesID p = SDL_CreateProperties();
     SDL_SetPointerProperty(p, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void*)args);
     SDL_SetStringProperty(p, SDL_PROP_PROCESS_CREATE_WORKING_DIRECTORY_STRING, work.c_str());
@@ -528,7 +542,15 @@ void poll_setup(State& st) {
         if (!su.game[0]) su.picks.game = {};
         if (!su.keys[0]) su.picks.keys = {};
     }
-    if (!su.proc) return;
+    if (!su.proc) {
+        // A moved file that is put back: the setup screen goes away by itself.
+        if (SDL_GetTicks() - su.tail_read > 1000) {
+            su.tail_read = SDL_GetTicks();
+            check(st);
+            if (!st.needs_setup) say(st, "The game files are back in place. Ready to play.", false);
+        }
+        return;
+    }
     if (SDL_GetTicks() - su.tail_read > 300) {
         su.tail_read = SDL_GetTicks();
         su.last_line = last_log_line(setup_log(st));
@@ -554,6 +576,8 @@ void poll_setup(State& st) {
     const unsigned secs = unsigned((SDL_GetTicks() - su.started) / 1000);
     if (su.cancelled)
         say(st, "Setup cancelled. Set up again to go on: the game code compiled so far is kept.", false);
+    else if (code == 0 && !st.needs_setup && su.paths_only)
+        say(st, "The port now reads the game from its new place. Ready to play.", false);
     else if (code == 0 && !st.needs_setup)
         say(st, std::format("Setup finished in {}:{:02}. Ready to play.", secs / 60, secs % 60), false);
     else if (code == 3)
@@ -600,11 +624,26 @@ void draw_setup(State& st, SDL_Window* window) {
                      ImGuiWindowFlags_NoBringToFrontOnFocus);
     const float label_w = ImGui::CalcTextSize("prod.keys").x + ImGui::GetStyle().ItemSpacing.x * 3;
 
-    heading("Set up the game");
-    help("This port contains no game. Select your own dump of Bayonetta 3 (the base game, version 1.0.0, as an "
-         "NSP file) and the prod.keys of your own console. Setup checks them, then builds the game code on this "
-         "PC; that takes several minutes. Both files have to stay where they are: the game reads its data from "
-         "the game file while you play.");
+    switch (st.setup_kind) {
+    case State::SetupKind::First:
+        heading("Set up the game");
+        help("This port contains no game. Select your own dump of Bayonetta 3 (the base game, version 1.0.0, as "
+             "an NSP file) and the prod.keys of your own console. Setup checks them, then builds the game code on "
+             "this PC; that takes several minutes. Both files have to stay where they are: the game reads its data "
+             "from the game file while you play.");
+        break;
+    case State::SetupKind::Rebuild:
+        heading("Update the game code");
+        help("This version of the port builds the game code differently, so it has to be built again from your "
+             "game file; that takes several minutes. The files below are the ones from the last setup.");
+        break;
+    case State::SetupKind::Paths:
+        heading("Find the game files");
+        help("The game reads its data from the game file and prod.keys, and one of them is no longer where it "
+             "was. Put it back, or select where it is now: Set up then only updates where the port looks for it, "
+             "which takes a few seconds.");
+        break;
+    }
     ImGui::Spacing();
     file_row("Game file", label_w, su.game, su.picks.game, busy, [&] { browse(st, window, false); });
     ImGui::Spacing();
@@ -676,6 +715,13 @@ bool draw(State& st) {
         ImGui::SameLine(label_w);
         ImGui::SetNextItemWidth(-FLT_MIN);
     };
+    // The settings scroll above a bottom bar that always stays in view (status and Play).
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float button_h = ImGui::GetFrameHeight() * 1.6f;
+    const int lines = int(st.problems.size()) + (st.message.empty() ? 0 : 1) + 1;
+    const float bar_h = button_h + lines * ImGui::GetTextLineHeightWithSpacing() + style.ItemSpacing.y * 3 +
+                        style.SeparatorSize;
+    ImGui::BeginChild("settings", {0, -bar_h});
 
     heading("Display");
     row("Display mode");
@@ -774,14 +820,9 @@ bool draw(State& st) {
          "than the window, which turns a high render resolution into supersampling, and stays sharp when "
          "enlarging. FSR only helps when enlarging; nearest neighbour gives hard pixel edges.");
 
+    ImGui::EndChild();
+
     // Bottom bar: status, then the buttons.
-    const ImGuiStyle& style = ImGui::GetStyle();
-    const float button_h = ImGui::GetFrameHeight() * 1.6f;
-    const int lines = int(st.problems.size()) + (st.message.empty() ? 0 : 1) + 1;
-    const float bar_h = button_h + lines * ImGui::GetTextLineHeightWithSpacing() + style.ItemSpacing.y * 4 +
-                        style.SeparatorSize;
-    ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY() + style.ItemSpacing.y, ImGui::GetWindowHeight() - bar_h -
-                                                                                     style.WindowPadding.y));
     ImGui::Separator();
     for (const std::string& p : st.problems) ImGui::TextColored({1.0f, 0.45f, 0.4f, 1}, "%s", p.c_str());
     if (!st.message.empty())
@@ -882,7 +923,7 @@ int main(int argc, char** argv) {
     const float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay()) > 0
                             ? SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay())
                             : 1.0f;
-    SDL_Window* window = SDL_CreateWindow("b3port launcher", int(620 * scale), int(620 * scale),
+    SDL_Window* window = SDL_CreateWindow("b3port launcher", int(620 * scale), int(700 * scale),
                                           SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
                                               (play_now && st.problems.empty() ? SDL_WINDOW_HIDDEN : 0));
     SDL_Renderer* renderer = window ? SDL_CreateRenderer(window, nullptr) : nullptr;
