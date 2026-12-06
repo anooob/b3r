@@ -22,6 +22,7 @@
 
 #include "analysis.hpp"
 #include "crypto.hpp"
+#include "game.hpp"
 #include "nca.hpp"
 
 #ifdef _WIN32
@@ -124,49 +125,73 @@ int run(const std::vector<std::string>& args) {
 #endif
 }
 
+std::vector<Manifest> manifests(const Args& a, const fs::path& self) {
+    fs::path mdir = a.opt.count("manifests") ? upath(a.get("manifests")) : find_manifest_dir(self);
+    auto ms = load_manifests(mdir);
+    if (ms.empty()) throw Error("no manifests found (pass --manifests DIR)");
+    return ms;
+}
+
+fs::path keys_path(const Args& a) { return a.opt.count("keys") ? upath(a.get("keys")) : default_keys_path(); }
+
+// prod.keys when it can be read (inspect and verify work without it, but say less).
+std::optional<Keys> optional_keys(const Args& a) {
+    try {
+        return Keys::load(keys_path(a));
+    } catch (const Error&) {
+        return std::nullopt;
+    }
+}
+
 struct Game {
-    std::unique_ptr<File> file;
-    std::vector<Pfs0Entry> entries;
-    std::vector<Manifest> manifests;
-    const Manifest* m = nullptr;
+    std::vector<Manifest> ms;  // GameFile points into it
+    GameFile g;
 };
 
-Game open_game(const std::string& path, const Args& a, const fs::path& self) {
-    Game g;
-    g.file = std::make_unique<File>(upath(path));
-    g.entries = read_pfs0(*g.file);
-    fs::path mdir = a.opt.count("manifests") ? upath(a.get("manifests")) : find_manifest_dir(self);
-    g.manifests = load_manifests(mdir);
-    if (g.manifests.empty()) throw Error("no manifests found (pass --manifests DIR)");
-    g.m = match_manifest(g.manifests, g.entries);
-    return g;
+Game open_game(const Args& a, const fs::path& self, const Keys* keys) {
+    Game r;
+    r.ms = manifests(a, self);
+    r.g = open_game_file(upath(a.pos.at(1)), r.ms, keys);
+    return r;
 }
 
 int cmd_inspect(const Args& a, const fs::path& self) {
-    Game g = open_game(a.pos.at(1), a, self);
-    std::printf("%s\n  %zu entries:\n", a.pos[1].c_str(), g.entries.size());
-    bool ticket = false;
-    for (const auto& e : g.entries) {
-        std::printf("    %-44s %14llu bytes\n", e.name.c_str(), (unsigned long long)e.size);
-        if (e.name.size() > 4 && e.name.ends_with(".tik")) ticket = true;
+    const auto ms = manifests(a, self);
+    const auto keys = optional_keys(a);
+    File f(upath(a.pos.at(1)));
+    std::printf("%s\n", a.pos[1].c_str());
+    std::vector<Pfs0Entry> entries;
+    try {
+        entries = read_pfs0(f);
+    } catch (const Error&) {
     }
-    std::printf("\n  ticket present: %s\n", ticket ? "yes (titlekey crypto)" : "no (standard crypto: prod.keys is enough)");
-    if (g.m)
-        std::printf("  known build: %s [%s] v%lld  (%s)\n", g.m->title().c_str(), g.m->title_id().c_str(),
-                    (long long)g.m->version(), u8(g.m->path.filename()).c_str());
-    else
-        std::printf("  known build: NO MATCH. This dump is not a build the project supports.\n");
+    if (!entries.empty()) {
+        std::printf("  %zu entries:\n", entries.size());
+        for (const auto& e : entries) std::printf("    %-44s %14llu bytes\n", e.name.c_str(), (unsigned long long)e.size);
+        for (const auto& c : identify(f, entries, keys ? &*keys : nullptr))
+            std::printf("  contains: %s (from the %s)\n", describe(c).c_str(), c.source.c_str());
+    }
+    try {
+        GameFile g = open_game_file(upath(a.pos[1]), ms, keys ? &*keys : nullptr);
+        std::printf("  supported build: %s [%s] v%lld (%s)%s\n", g.manifest->title().c_str(), g.manifest->title_id().c_str(),
+                    (long long)g.manifest->version(), u8(g.manifest->path.filename()).c_str(),
+                    g.official_program_name ? "" : "; the Program NCA has another name than the official one");
+    } catch (const Error& e) {
+        std::printf("  NOT SUPPORTED: %s\n", e.what());
+        return 1;
+    }
     return 0;
 }
 
 int cmd_verify(const Args& a, const fs::path& self) {
-    Game g = open_game(a.pos.at(1), a, self);
-    if (!g.m) throw Error("this game file does not match any known build in manifests/");
-    std::printf("Verifying against %s\n", u8(g.m->path.filename()).c_str());
+    const auto keys = optional_keys(a);
+    Game game = open_game(a, self, keys ? &*keys : nullptr);
+    const GameFile& g = game.g;
+    std::printf("Verifying against %s\n", u8(g.manifest->path.filename()).c_str());
     bool ok = true;
-    for (const Json& c : g.m->j.at("contents").arr) {
+    for (const Json& c : g.manifest->j.at("contents").arr) {
         const std::string type = c.at("type").s;
-        const Pfs0Entry* e = find_entry(c, g.entries);
+        const Pfs0Entry* e = type == "Program" ? g.program : find_entry(c, g.entries);
         if (!e) { std::printf("  %-18s MISSING\n", type.c_str()); ok = false; continue; }
         if (c.at("sha256").kind != Json::Str) { std::printf("  %-18s present (not pinned)\n", type.c_str()); continue; }
         Sha256 h;
@@ -233,19 +258,18 @@ void write_romfs(const Nca& nca, const std::string& nca_name, const fs::path& ou
 }
 
 int cmd_extract(const Args& a, const fs::path& self, bool romfs) {
-    Game g = open_game(a.pos.at(1), a, self);
-    if (!g.m) throw Error("this game file does not match any known build in manifests/");
-    const Json* prog = g.m->content("Program");
-    const Pfs0Entry* pe = prog ? find_entry(*prog, g.entries) : nullptr;
-    if (!pe) throw Error("Program NCA not found in the game file");
-
-    const fs::path keys_path = a.opt.count("keys") ? upath(a.get("keys")) : default_keys_path();
-    Keys keys = Keys::load(keys_path);
-    if (auto miss = keys.missing_for(g.m->key_generation()); !miss.empty()) {
+    Keys keys = Keys::load(keys_path(a));
+    Game game = open_game(a, self, &keys);
+    const GameFile& g = game.g;
+    const Manifest* m = g.manifest;
+    const Pfs0Entry* pe = g.program;
+    if (auto miss = keys.missing_for(m->key_generation()); !miss.empty()) {
         std::string s;
         for (auto& k : miss) s += (s.empty() ? "" : ", ") + k;
-        throw Error(u8(keys_path) + " is missing: " + s);
+        throw Error(u8(keys_path(a)) + " is missing: " + s);
     }
+    if (!g.official_program_name)
+        std::printf("  note: the Program NCA has another name than the official one; the ExeFS hashes decide\n");
 
     const fs::path out = fs::absolute(upath(a.get("out", "work")));
     fs::create_directories(out);
@@ -253,7 +277,7 @@ int cmd_extract(const Args& a, const fs::path& self, bool romfs) {
     if (uint64_t free = fs::space(out).available; free < need)
         throw Error(std::format("not enough free space in {}: need ~{:.1f} GiB, have {:.1f} GiB", u8(out), need / (double)GiB, free / (double)GiB));
 
-    std::printf("[1/3] Decrypting the ExeFS of %s v%lld\n", g.m->title().c_str(), (long long)g.m->version());
+    std::printf("[1/3] Decrypting the ExeFS of %s v%lld\n", m->title().c_str(), (long long)m->version());
     Nca nca(*g.file, pe->offset, pe->size, keys);
     if (nca.content_type() != 0) throw Error("the Program NCA is not a program");
     auto exefs = nca.read_exefs();
@@ -266,7 +290,7 @@ int cmd_extract(const Args& a, const fs::path& self, bool romfs) {
     for (auto& [name, rec] : files.obj)
         if (const Json* f = rec.find("segment_hash_failures"); f && !f->arr.empty()) bad += (bad.empty() ? "" : ", ") + name;
     if (!bad.empty()) throw Error("NSO segment hashes failed in: " + bad + "; the dump is damaged or modified");
-    if (const Json* pins = g.m->j.find("exefs")) {
+    if (const Json* pins = m->j.find("exefs")) {
         std::string diff;
         for (auto& [name, pin] : pins->obj) {
             const Json* rec = files.find(name);
@@ -275,17 +299,17 @@ int cmd_extract(const Args& a, const fs::path& self, bool romfs) {
         if (!diff.empty()) throw Error("ExeFS files differ from the pinned manifest: " + diff);
         std::printf("  ExeFS matches the pinned manifest\n");
     } else {
-        std::printf("  warning: %s pins no ExeFS hashes\n", u8(g.m->path.filename()).c_str());
+        std::printf("  warning: %s pins no ExeFS hashes\n", u8(m->path.filename()).c_str());
     }
     Json report = Json::object();
     report["exefs"] = files;
-    report["title_id"] = g.m->title_id();
-    report["version"] = g.m->version();
+    report["title_id"] = m->title_id();
+    report["version"] = m->version();
     write_text(out / "extract_report.json", report.dump());
 
     if (romfs) {
         std::printf("[3/3] Decrypting the RomFS image\n");
-        write_romfs(nca, prog->at("id").s, out / "romfs.bin");
+        write_romfs(nca, *nca_id(pe->name), out / "romfs.bin");
     }
     std::printf("Done. Output in %s\n", u8(out).c_str());
     return 0;

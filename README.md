@@ -29,8 +29,10 @@ work/port/build/b3setup verify "bayonetta 3/Bayonetta 3 [01004A4010FEA000][v0](C
 work/port/build/b3setup extract "bayonetta 3/Bayonetta 3 [01004A4010FEA000][v0](Conv).nsp" --romfs-image
 ```
 
+`inspect` lists the NSP's entries and says what the file is (game, update or DLC, title ID and version, from the content meta, or from the plaintext `.cnmt.xml` when `prod.keys` is not there) and whether it is the supported build. `inspect`, `verify`, `extract` and `install` refuse anything else with a message that says what the file is instead: an update or DLC (select the base game, v0), another version of the game, another game, an XCI (convert it to an NSP) or an NSZ (decompress it). Only the base game v0 is supported; updates are not yet.
+
 `extract` does the following, reading straight from the NSP (no temporary copy of the NCA):
-1. Finds the supported build in `manifests/` by the Program NCA's content ID and size.
+1. Finds the supported build in `manifests/` by the Program NCA's content ID and size. If some tool renamed the NCAs, the content meta finds the Program NCA instead, and the ExeFS hashes pinned in the manifest decide (step 4).
 2. Decrypts the NCA header (AES-XTS with `header_key`), checks each section header's hash and decrypts the key area.
 3. Decrypts the ExeFS (AES-CTR), checks its SHA-256 hash table, and writes the files to `work/exefs/`.
 4. Analyses every ExeFS file into `work/analysis/` and checks the NSO segment hashes and the ExeFS hashes pinned in the manifest:
@@ -40,7 +42,7 @@ work/port/build/b3setup extract "bayonetta 3/Bayonetta 3 [01004A4010FEA000][v0](
    - `main.npdm.json`: allowed system calls and services, thread and memory settings
 5. With `--romfs-image`, decrypts the RomFS image to `work/romfs.bin` (about 2 minutes). A stamp next to it skips this when it is already there.
 
-`b3setup analyse <exefs-dir>` re-runs step 4 alone. Titlekey-encrypted (eShop-style) dumps are not supported yet.
+`b3setup analyse <exefs-dir>` re-runs step 4 alone. `b3setup_test` (built next to `b3setup`) runs the unit tests of these messages and the content meta parsers; it needs no game files. Titlekey-encrypted (eShop-style) dumps are not supported yet.
 
 The Python tools in `tools/b3.py` did the same with hactool and are kept for developer reports (below). The C++ version writes byte-identical files.
 

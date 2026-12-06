@@ -172,7 +172,7 @@ const Manifest* match_manifest(const std::vector<Manifest>& ms, const std::vecto
 }
 
 // ---------------------------------------------------------------- NCA
-Nca::Nca(const File& f, uint64_t base, uint64_t size, const Keys& keys) : f_(f), base_(base), size_(size) {
+Nca::Nca(const File& f, uint64_t base, uint64_t size, const Keys& keys, bool header_only) : f_(f), base_(base), size_(size) {
     (void)size_;
     if (size < 0xC00) throw Error("NCA too small");
     hdr_ = f.read(base, 0xC00);
@@ -202,6 +202,7 @@ Nca::Nca(const File& f, uint64_t base, uint64_t size, const Keys& keys) : f_(f),
         for (int j = 0; j < 8; j++) s.ctr_hi[j] = s.fs_header[0x140 + 7 - j];
         sections_.push_back(std::move(s));
     }
+    if (header_only) return;
     if (has_rights_id())
         throw Error("this dump uses titlekey encryption (eShop-style NSP), which is not supported yet");
     int kg = key_generation(), master = kg > 0 ? kg - 1 : 0;
@@ -234,6 +235,7 @@ void Nca::read(const NcaSection& s, uint64_t off, uint8_t* dst, size_t n) const 
         return;
     }
     if (s.enc_type != 3) throw Error(std::format("NCA section {} uses encryption type {}, which is not supported", s.index, s.enc_type));
+    if (!ctr_key_) throw Error("the NCA was opened for its header only");
     const uint64_t aligned = at & ~15ull, pad = at - aligned;
     if (!pad) {
         f_.read(base_ + at, dst, n);
@@ -253,13 +255,19 @@ Bytes Nca::read(const NcaSection& s, uint64_t off, size_t n) const {
 }
 
 std::map<std::string, Bytes> Nca::read_exefs() const {
-    const NcaSection* s = find_section(1, 2);  // PFS0 with a SHA-256 hash table
+    const NcaSection* s = find_section(1, 2);
     if (!s) throw Error("the Program NCA has no ExeFS");
+    return read_pfs0_files(*s);
+}
+
+std::map<std::string, Bytes> Nca::read_pfs0_files(const NcaSection& sec) const {
+    const NcaSection* s = &sec;  // PFS0 with a SHA-256 hash table
     const Bytes& h = s->fs_header;
     const uint32_t block = rd32(h, 0x28), layers = rd32(h, 0x2C);
     const uint64_t table_off = rd64(h, 0x30), table_size = rd64(h, 0x38);
     const uint64_t pfs_off = rd64(h, 0x40), pfs_size = rd64(h, 0x48);
-    if (layers != 2 || !block || pfs_size > (1ull << 31)) throw Error("unexpected ExeFS hash layout");
+    if (s->fs_type != 1 || s->hash_type != 2 || layers != 2 || !block || pfs_size > (1ull << 31))
+        throw Error("unexpected PFS0 hash layout");
     Bytes table = read(*s, table_off, (size_t)table_size);
     uint8_t d[32];
     {
@@ -267,18 +275,18 @@ std::map<std::string, Bytes> Nca::read_exefs() const {
         sh.update(table.data(), table.size());
         sh.final(d);
     }
-    if (std::memcmp(d, &h[0x08], 32) != 0) throw Error("ExeFS hash table check failed (damaged dump or wrong keys)");
+    if (std::memcmp(d, &h[0x08], 32) != 0) throw Error("PFS0 hash table check failed (damaged dump or wrong keys)");
     Bytes pfs = read(*s, pfs_off, (size_t)pfs_size);
     for (uint64_t k = 0, o = 0; o < pfs_size; k++, o += block) {
-        if (32 * (k + 1) > table.size()) throw Error("ExeFS hash table too short");
+        if (32 * (k + 1) > table.size()) throw Error("PFS0 hash table too short");
         Sha256 sh;
         sh.update(pfs.data() + o, (size_t)std::min<uint64_t>(block, pfs_size - o));
         sh.final(d);
         if (std::memcmp(d, &table[32 * k], 32) != 0)
-            throw Error(std::format("ExeFS block {} fails its hash check (damaged dump or wrong keys)", k));
+            throw Error(std::format("PFS0 block {} fails its hash check (damaged dump or wrong keys)", k));
     }
     std::map<std::string, Bytes> files;
-    for (const auto& e : read_pfs0([&](uint64_t o, void* dst, size_t n) { std::memcpy(dst, pfs.data() + o, n); }, pfs.size(), "ExeFS"))
+    for (const auto& e : read_pfs0([&](uint64_t o, void* dst, size_t n) { std::memcpy(dst, pfs.data() + o, n); }, pfs.size(), "PFS0 section"))
         files[e.name] = Bytes(pfs.begin() + (ptrdiff_t)e.offset, pfs.begin() + (ptrdiff_t)(e.offset + e.size));
     return files;
 }

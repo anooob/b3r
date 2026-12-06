@@ -66,8 +66,9 @@ struct NcaSection {
 
 class Nca {
 public:
-    // The NCA lies at [base, base + size) of `f`. Decrypts and checks the header.
-    Nca(const File& f, uint64_t base, uint64_t size, const Keys& keys);
+    // The NCA lies at [base, base + size) of `f`. Decrypts and checks the header. With
+    // `header_only` only header_key is needed (title ID, content type), and sections cannot be read.
+    Nca(const File& f, uint64_t base, uint64_t size, const Keys& keys, bool header_only = false);
     uint8_t content_type() const { return hdr_[0x205]; }
     int key_generation() const;
     uint64_t program_id() const { return rd64(hdr_, 0x210); }
@@ -75,10 +76,11 @@ public:
     const std::vector<NcaSection>& sections() const { return sections_; }
     const NcaSection* find_section(uint8_t fs_type, uint8_t hash_type) const;
     // Decrypted bytes of a section, from `off` (relative to the section start).
-    void read(const NcaSection& s, uint64_t off, uint8_t* dst, size_t n) const;
+    void read(const NcaSection& s, uint64_t off, uint8_t* dst, size_t n) const;  // throws if header_only
     Bytes read(const NcaSection& s, uint64_t off, size_t n) const;
 
-    // ExeFS: the PFS0 of the code section, with its SHA-256 hash table checked.
+    // A PFS0 section's files, with its SHA-256 hash table checked (ExeFS, the Meta NCA's cnmt).
+    std::map<std::string, Bytes> read_pfs0_files(const NcaSection& s) const;
     std::map<std::string, Bytes> read_exefs() const;
     // RomFS: where the RomFS image (the IVFC data level) lies inside its section.
     std::pair<uint64_t, uint64_t> romfs_region(const NcaSection& s) const;
