@@ -6,6 +6,7 @@
 The bundle (OUT/b3port-<version>/, zipped to OUT/b3port-<version>-win64.zip):
 
   b3launcher.exe        the program the player starts: setup, settings, Play
+  README.txt            the player's guide (PLAYING.md)
   bin/                  b3port (+ b3port.lib, which the game library links against), b3setup,
                         b3recomp, b3gpu.dll and FFmpeg's DLLs; setup writes b3game.dll here
   include/              the headers the game code is compiled against (b3recomp: <bin>/../include)
@@ -124,6 +125,7 @@ def assemble(root, recomp, runtime, gpu, clang):
     binp = os.path.join(root, "bin")
     os.makedirs(binp)
     shutil.copy2(os.path.join(runtime, "b3launcher.exe"), root)
+    shutil.copy2(os.path.join(ROOT, "PLAYING.md"), os.path.join(root, "README.txt"))
     for f in RUNTIME_BIN:
         shutil.copy2(os.path.join(runtime, f), binp)
     shutil.copy2(os.path.join(recomp, "b3recomp.exe"), binp)
@@ -171,7 +173,7 @@ def check(root):
     """Nothing game-derived, nothing unexpected, nothing that names this PC's user."""
     problems = []
     files = list(files_under(root))
-    top = {"b3launcher.exe", "b3bundle.txt", "LICENSE.txt", "THIRD_PARTY_NOTICES.md", "SOURCE.md"}
+    top = {"b3launcher.exe", "README.txt", "b3bundle.txt", "LICENSE.txt", "THIRD_PARTY_NOTICES.md", "SOURCE.md"}
     top_dirs = {"bin", "include", "toolchain", "manifests", "licenses"}
     binp = set(RUNTIME_BIN + GPU_BIN + ["b3recomp.exe"])
     for f in files:

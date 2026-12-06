@@ -5,6 +5,8 @@ Everything game-derived is produced on the user's machine from their own dump an
 lands in `work/`, which is git-ignored. `manifests/` contains only hashes used to
 recognise a supported build.
 
+**Just want to play?** Download a release and read [PLAYING.md](PLAYING.md) (it comes with the release as `README.txt`): what you need, setup, controls, and where saves and logs are. The rest of this file is for building and developing the port.
+
 ## Supported build
 
 | Title | Title ID | Version | Program NCA SHA-256 |
@@ -260,6 +262,7 @@ The bundle is a portable folder; the player unpacks it anywhere they can write t
 | | |
 |---|---|
 | `b3launcher.exe` | setup, settings, Play |
+| `README.txt` | the player's guide, [PLAYING.md](PLAYING.md) |
 | `bin/` | `b3port` (with `b3port.lib`, which the game library links against), `b3setup`, `b3recomp`, `b3gpu.dll`, FFmpeg's `avcodec`/`avutil`. Setup writes `b3game.dll` here. |
 | `include/` | the headers the game code is compiled against (`b3recomp` looks in `<its folder>/../include`) |
 | `toolchain/` | `clang.exe` and `lld-link.exe` from the installed LLVM release, unmodified, with clang's headers in `lib/clang/<major>/include`; `b3setup` passes it to `b3recomp` with `--toolchain`. Nothing else of LLVM is needed: the game library links with `/nodefaultlib`. |
