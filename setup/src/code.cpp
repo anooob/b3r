@@ -516,7 +516,7 @@ void analyse_code(const fs::path& dir, std::vector<std::string> modules) {
 }
 
 // ---------------------------------------------------------------- port layout (build_port.py)
-std::vector<PortModule> write_layout(const fs::path& analysis, const fs::path& port, const fs::path& romfs,
+std::vector<PortModule> write_layout(const fs::path& analysis, const fs::path& port, const RomfsSource& romfs,
                                      const fs::path& userdata, uint64_t base) {
     std::vector<std::string> names;
     for (const auto& de : fs::directory_iterator(analysis)) {
@@ -553,7 +553,13 @@ std::vector<PortModule> write_layout(const fs::path& analysis, const fs::path& p
         mods.push_back({name, cur, image, fs::absolute(analysis / (name + ".functions.tsv")).make_preferred()});
         cur = (cur + size + 0xFFF) & ~0xFFFull;
     }
-    layout += "romfs " + u8(fs::absolute(romfs).make_preferred()) + "\n";
+    if (!romfs.game.empty()) {
+        layout += std::format("romfs-nca 0x{:X} 0x{:X} {}\n", romfs.nca_offset, romfs.nca_size,
+                              u8(fs::absolute(romfs.game).make_preferred()));
+        layout += "keys " + u8(fs::absolute(romfs.keys).make_preferred()) + "\n";
+    } else {
+        layout += "romfs " + u8(fs::absolute(romfs.image).make_preferred()) + "\n";
+    }
     layout += "data " + u8(fs::absolute(userdata).make_preferred()) + "\n";
     fs::create_directories(port / "gen");
     write_text(port / "layout.txt", layout);

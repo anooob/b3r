@@ -35,7 +35,14 @@ struct PortModule {
     uint64_t base;
     fs::path image, functions;
 };
-std::vector<PortModule> write_layout(const fs::path& analysis_dir, const fs::path& port_dir, const fs::path& romfs,
+// Where the game reads its RomFS from: a decrypted image (romfs.bin), or straight from the game
+// file, decrypting as it reads: the Program NCA at nca_offset/nca_size in it, keys from prod.keys.
+struct RomfsSource {
+    fs::path image;
+    fs::path game, keys;
+    uint64_t nca_offset = 0, nca_size = 0;
+};
+std::vector<PortModule> write_layout(const fs::path& analysis_dir, const fs::path& port_dir, const RomfsSource& romfs,
                                      const fs::path& userdata, uint64_t base = 0x80000000);
 
 }  // namespace b3s

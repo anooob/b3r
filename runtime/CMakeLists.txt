@@ -87,7 +87,7 @@ if(WIN32)
 else()
   set_target_properties(b3gpu PROPERTIES IMPORTED_LOCATION "${B3_EDEN_BUILD}/libb3gpu.so")
 endif()
-target_link_libraries(b3port PRIVATE b3gpu SDL3::SDL3-static)
+target_link_libraries(b3port PRIVATE b3gpu SDL3::SDL3-static b3setup_core)  # b3setup_core: RomFS from the game file
 
 # b3launcher (launcher/launcher.cpp): edits settings.ini (display mode, render resolution) and starts
 # b3port. Dear ImGui on SDL3's renderer; the source is kept in third_party/imgui (git-ignored).

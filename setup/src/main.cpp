@@ -6,10 +6,15 @@
 //                   decrypt the ExeFS (and the RomFS image) and analyse it into DIR/analysis
 //   b3setup analyse <exefs-dir> [--out DIR]        re-run the ExeFS analysis on extracted files
 //   b3setup code    [--analysis DIR] [modules...]  find every function (<mod>.functions.tsv)
-//   b3setup layout  [--analysis DIR] [--port DIR]  write layout.txt and gen/modules.c
-//   b3setup install <game.nsp> [--keys F] [--work DIR] [--runtime DIR] [--recomp EXE] [--opt N]
+//   b3setup layout  [game.nsp] [--analysis DIR] [--port DIR]
+//                   write layout.txt and gen/modules.c; with the game file, the game reads its
+//                   RomFS straight from it (else from DIR/../romfs.bin)
+//   b3setup keys    [game.nsp] [--keys F]          check prod.keys (exit code 3: a key problem)
+//   b3setup install <game.nsp> [--keys F] [--work DIR] [--runtime DIR] [--recomp EXE] [--opt N] [--romfs-image]
 //                   all of the above, then `b3recomp gen` and `b3recomp build` into the runtime
-//                   folder (default: the folder of b3setup, where b3port is)
+//                   folder (default: the folder of b3setup, where b3port is). The game reads its
+//                   RomFS from the game file, so it and prod.keys must stay where they are;
+//                   --romfs-image writes a decrypted copy instead (about 15 GB).
 // Common: --manifests DIR (default: manifests/ next to b3setup or in a parent folder).
 //
 // prod.keys is read where the user keeps it (default ~/.switch/prod.keys) and never copied; no key
@@ -362,6 +367,21 @@ fs::path find_recomp(const Args& a, const fs::path& self) {
     throw Error("b3recomp not found (pass --recomp PATH)");
 }
 
+// The game reads its RomFS straight from the game file (a.pos[1]); proves the keys first.
+RomfsSource romfs_from_game(const Args& a, const fs::path& self) {
+    Keys keys = Keys::load(keys_path(a));
+    Game game = open_game(a, self, &keys);
+    prove_keys(keys, game.g);
+    Nca nca(*game.g.file, game.g.program->offset, game.g.program->size, keys);
+    if (!nca.find_section(0, 3)) throw Error("the Program NCA has no RomFS");
+    RomfsSource r;
+    r.game = fs::absolute(upath(a.pos.at(1)));
+    r.keys = fs::absolute(keys.path());
+    r.nca_offset = game.g.program->offset;
+    r.nca_size = game.g.program->size;
+    return r;
+}
+
 int cmd_install(const Args& a, const fs::path& self) {
     const auto t0 = std::chrono::steady_clock::now();
     const fs::path work = fs::absolute(upath(a.get("work", "work")));
@@ -375,14 +395,26 @@ int cmd_install(const Args& a, const fs::path& self) {
     std::error_code ec;
     if (!fs::exists(runtime_lib, ec)) throw Error("the runtime is missing: " + u8(runtime_lib));
 
+    // The RomFS is read straight from the game file unless --romfs-image asks for a decrypted copy
+    // (about 15 GB; then the game file and prod.keys are not needed to play).
+    const bool image = a.flags.count("romfs-image") > 0;
     Args ea = a;
     ea.opt["out"] = u8(work);
-    cmd_extract(ea, self, true);
+    cmd_extract(ea, self, image);
+    RomfsSource romfs;
+    if (image) {
+        romfs.image = work / "romfs.bin";
+    } else {
+        romfs = romfs_from_game(a, self);
+        if (fs::exists(work / "romfs.bin", ec))
+            std::printf("  note: %s is no longer used; delete it to free %.1f GiB\n", u8(work / "romfs.bin").c_str(),
+                        fs::file_size(work / "romfs.bin", ec) / double(1ull << 30));
+    }
 
     std::printf("Finding functions\n");
     analyse_code(work / "analysis");
     const fs::path port = work / "port";
-    auto mods = write_layout(work / "analysis", port, work / "romfs.bin", work / "userdata");
+    auto mods = write_layout(work / "analysis", port, romfs, work / "userdata");
     fs::create_directories(work / "userdata");
 
     std::printf("Recompiling\n");
@@ -411,8 +443,8 @@ int usage() {
                  "  b3setup extract <game.nsp> [--keys FILE] [--out DIR] [--romfs-image]\n"
                  "  b3setup analyse <exefs-dir> [--out DIR]\n"
                  "  b3setup code [--analysis DIR] [modules...]\n"
-                 "  b3setup layout [--analysis DIR] [--port DIR]\n"
-                 "  b3setup install <game.nsp> [--keys FILE] [--work DIR] [--runtime DIR] [--recomp EXE] [--opt N]\n"
+                 "  b3setup layout [game.nsp] [--keys FILE] [--analysis DIR] [--port DIR]\n"
+                 "  b3setup install <game.nsp> [--keys FILE] [--work DIR] [--runtime DIR] [--recomp EXE] [--opt N] [--romfs-image]\n"
                  "  common: --manifests DIR\n"
                  "exit code: 0 ok, 1 error, 2 usage, 3 a problem with prod.keys\n");
     return 2;
@@ -452,7 +484,10 @@ int main(int argc, char** argv) {
         }
         if (cmd == "layout") {
             const fs::path an = fs::absolute(upath(a.get("analysis", "work/analysis")));
-            write_layout(an, upath(a.get("port", "work/port")), an.parent_path() / "romfs.bin", an.parent_path() / "userdata");
+            RomfsSource romfs;
+            if (a.pos.size() >= 2) romfs = romfs_from_game(a, self);
+            else romfs.image = an.parent_path() / "romfs.bin";
+            write_layout(an, upath(a.get("port", "work/port")), romfs, an.parent_path() / "userdata");
             return 0;
         }
         if (cmd == "install" && a.pos.size() >= 2) return cmd_install(a, self);

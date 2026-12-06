@@ -65,6 +65,14 @@ bool load_layout(const std::string& path, ProcessInfo& pi, std::vector<Module>& 
             mods.push_back(m);
         } else if (kind == "romfs") {
             std::getline(s >> std::ws, config().romfs);
+        } else if (kind == "romfs-nca") {
+            std::string off, size;
+            s >> off >> size;
+            config().romfs_nca_offset = std::stoull(off, nullptr, 16);
+            config().romfs_nca_size = std::stoull(size, nullptr, 16);
+            std::getline(s >> std::ws, config().romfs_game);
+        } else if (kind == "keys") {
+            std::getline(s >> std::ws, config().keys);
         } else if (kind == "data") {
             std::getline(s >> std::ws, config().data_dir);
         } else if (kind == "game") {

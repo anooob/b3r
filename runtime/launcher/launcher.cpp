@@ -39,6 +39,7 @@ namespace {
 
 struct Paths {
     fs::path exe_dir, port, game, layout, settings, log, romfs;
+    fs::path game_file, keys;  // RomFS straight from the game file (layout "romfs-nca" and "keys")
 };
 
 struct Display {
@@ -82,11 +83,21 @@ void find_paths(State& st, const char* layout_arg) {
     p.settings = b3::settings_path_for(p.layout);
     p.log = p.layout.parent_path() / "b3port.log";
     p.romfs.clear();
+    p.game_file.clear();
+    p.keys.clear();
     if (std::ifstream f{p.layout}) {
         std::string line;
-        while (std::getline(f, line))
+        while (std::getline(f, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line.rfind("romfs ", 0) == 0) p.romfs = from_u8(line.substr(6).c_str());
             else if (line.rfind("game ", 0) == 0) p.game = from_u8(line.substr(5).c_str());
+            else if (line.rfind("keys ", 0) == 0) p.keys = from_u8(line.substr(5).c_str());
+            else if (line.rfind("romfs-nca ", 0) == 0) {
+                // romfs-nca <offset> <size> <game file>
+                size_t a = line.find(' ', 10), b = a == std::string::npos ? a : line.find(' ', a + 1);
+                if (b != std::string::npos) p.game_file = from_u8(line.substr(b + 1).c_str());
+            }
+        }
     }
 }
 
@@ -108,7 +119,15 @@ void check(State& st) {
     }
     if (!fs::exists(st.paths.layout, ec))
         st.problems.push_back("layout.txt is missing: " + u8(st.paths.layout) + " (run tools/build_port.py)");
-    else if (st.paths.romfs.empty() || !fs::exists(st.paths.romfs, ec))
+    else if (!st.paths.game_file.empty()) {
+        // The game reads its data straight from the game file, with the key from prod.keys.
+        if (!fs::is_regular_file(st.paths.game_file, ec))
+            st.problems.push_back("the game file is missing: " + u8(st.paths.game_file) +
+                                  " (moved or deleted? put it back, or run setup again with its new place)");
+        if (st.paths.keys.empty() || !fs::is_regular_file(st.paths.keys, ec))
+            st.problems.push_back("prod.keys is missing: " + u8(st.paths.keys) +
+                                  " (moved or deleted? put it back, or run setup again with its new place)");
+    } else if (st.paths.romfs.empty() || !fs::exists(st.paths.romfs, ec))
         st.problems.push_back("RomFS image not found (run: b3setup extract <game.nsp> --romfs-image)");
 }
 

@@ -29,9 +29,12 @@ std::string describe(uint64_t addr);  // "main+0x1234"
 
 void install_crash_handler();
 
-// Paths from layout.txt: the user's decrypted RomFS image and a folder for save data etc.
+// Paths from layout.txt: where the RomFS comes from and a folder for save data etc.
 struct Config {
-    std::string romfs;     // romfs.bin
+    std::string romfs;     // romfs.bin (decrypted image), or:
+    std::string romfs_game;                          // the user's game file (NSP), read and decrypted directly
+    uint64_t romfs_nca_offset = 0, romfs_nca_size = 0;  // its Program NCA
+    std::string keys;                                // prod.keys, for the NCA's key
     std::string data_dir;  // writable: save/, sdcard/, gpu/
     std::string game_lib;  // recompiled game code; default: b3game.dll / libb3game.so next to b3port
     uint64_t program_id = 0;

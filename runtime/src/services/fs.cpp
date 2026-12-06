@@ -1,10 +1,12 @@
 // fsp-srv - filesystem.
 //
-//   RomFS      read-only IStorage over the user's decrypted romfs.bin (raw image; the
-//              game's SDK parses the RomFS structure itself)
+//   RomFS      read-only IStorage over the RomFS image, straight from the user's game file
+//              (decrypted as read) or from a decrypted romfs.bin
 //   save data  IFileSystem over host folders in <data>/save/...
 //   SD card    IFileSystem over <data>/sdcard
 #include <algorithm>
+#include <cstring>
+#include <memory>
 #include <cstdio>
 #include <filesystem>
 #include <mutex>
@@ -18,6 +20,7 @@
 #include "../ipc.hpp"
 #include "../memory.hpp"
 #include "../runtime.hpp"
+#include "nca.hpp"  // b3setup: NCA decryption
 
 namespace fs = std::filesystem;
 
@@ -69,21 +72,20 @@ std::string pop_path(IpcCtx& c, size_t i) {
 }
 
 // ---------------------------------------------------------------- RomFS storage
+// The raw RomFS image (the game's SDK parses the structure itself), read either straight from the
+// user's game file, decrypting the Program NCA's RomFS section with AES-CTR as it reads (the key
+// is derived from prod.keys at start-up, never stored), or from a decrypted romfs.bin.
 class RomStorage : public ServiceObject {
 public:
     RomStorage() : ServiceObject("fsp:IStorage(RomFS)") {
-        f_ = std::fopen(config().romfs.c_str(), "rb");
-        if (!f_) fatal(current_cpu(), "cannot open RomFS image %s (run: b3setup extract <game.nsp> --romfs-image)", config().romfs.c_str());
-        size_ = (int64_t)fs::file_size(config().romfs);
-        log("[fs] RomFS image %s (%lld MiB)", config().romfs.c_str(), (long long)(size_ >> 20));
+        if (!config().romfs_game.empty()) open_game();
+        else open_image();
         on(0, "Read", [this](IpcCtx& c) {
             int64_t off = c.pop<int64_t>(), size = c.pop<int64_t>();
             Buf b = c.out_buf(0);
             if (off < 0 || size < 0 || off + size > size_ || (uint64_t)size > b.size) { c.result = R_OUT_OF_RANGE; return; }
             std::lock_guard g(m_);
-            fseek64(f_, off);
-            size_t n = read_guest(f_, b.addr, (size_t)size);
-            if ((int64_t)n != size) c.result = R_OUT_OF_RANGE;
+            if (!read(off, b.addr, (size_t)size)) c.result = R_OUT_OF_RANGE;
         });
         on(4, "GetSize", [this](IpcCtx& c) { c.push<int64_t>(size_); });
         stub(2, "Flush");
@@ -93,7 +95,64 @@ public:
     }
 
 private:
-    FILE* f_ = nullptr;
+    void open_image() {
+        f_ = std::fopen(config().romfs.c_str(), "rb");
+        if (!f_) fatal(current_cpu(), "cannot open RomFS image %s (run: b3setup extract <game.nsp> --romfs-image)", config().romfs.c_str());
+        size_ = (int64_t)fs::file_size(config().romfs);
+        log("[fs] RomFS image %s (%lld MiB)", config().romfs.c_str(), (long long)(size_ >> 20));
+    }
+
+    void open_game() {
+        const Config& cf = config();
+        std::error_code ec;
+        if (!fs::is_regular_file(b3s::upath(cf.romfs_game), ec))
+            fatal(current_cpu(), "the game file %s is missing (moved or deleted?). Put it back, or run setup again with its new place.",
+                  cf.romfs_game.c_str());
+        try {
+            game_ = std::make_unique<b3s::File>(b3s::upath(cf.romfs_game));
+            const b3s::Keys keys = b3s::Keys::load(b3s::upath(cf.keys));
+            nca_ = std::make_unique<b3s::Nca>(*game_, cf.romfs_nca_offset, cf.romfs_nca_size, keys);
+            sec_ = nca_->find_section(0, 3);
+            if (!sec_) throw b3s::Error("the Program NCA has no RomFS");
+            auto [off, size] = nca_->romfs_region(*sec_);
+            data_off_ = off;
+            size_ = (int64_t)size;
+        } catch (const b3s::KeyError& e) {
+            fatal(current_cpu(), "cannot decrypt the game's data: %s", e.what());
+        } catch (const std::exception& e) {
+            fatal(current_cpu(), "cannot read the game's data from %s: %s (was the game file replaced? run setup again)",
+                  cf.romfs_game.c_str(), e.what());
+        }
+        log("[fs] RomFS from %s (%lld MiB, decrypted as read)", cf.romfs_game.c_str(), (long long)(size_ >> 20));
+    }
+
+    // Copies through a bounce buffer: the OS fails a read into write-protected (GPU-cached) guest
+    // pages instead of raising the fault that releases them; memcpy does raise it.
+    bool read(int64_t off, uint64_t addr, size_t size) {
+        if (!nca_) {
+            fseek64(f_, off);
+            return read_guest(f_, addr, size) == size;
+        }
+        static thread_local std::vector<uint8_t> tmp(1 << 20);
+        try {
+            for (size_t done = 0; done < size;) {
+                const size_t n = std::min(size - done, tmp.size());
+                nca_->read(*sec_, data_off_ + (uint64_t)off + done, tmp.data(), n);
+                std::memcpy(memory().ptr(addr + done), tmp.data(), n);
+                done += n;
+            }
+        } catch (const std::exception& e) {
+            log("[fs] RomFS read at 0x%llx failed: %s", (unsigned long long)off, e.what());
+            return false;
+        }
+        return true;
+    }
+
+    FILE* f_ = nullptr;                    // romfs.bin
+    std::unique_ptr<b3s::File> game_;      // or the game file
+    std::unique_ptr<b3s::Nca> nca_;
+    const b3s::NcaSection* sec_ = nullptr;
+    uint64_t data_off_ = 0;                // RomFS data level in the section
     int64_t size_ = 0;
     std::mutex m_;
 };

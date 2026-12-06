@@ -17,7 +17,7 @@ recognise a supported build.
 
 Requirements:
 - `prod.keys` dumped from **your own** console (e.g. with Lockpick_RCM). This build uses key generation 11, so the file must contain `header_key` and `master_key_0a` (or `key_area_key_application_0a`). The default place is `~/.switch/prod.keys`; `--keys FILE` picks another. The keys are read where they are, never copied, and no key value is printed. `b3setup keys [game.nsp]` checks the file: that the needed keys are there and complete, that `header_key` and `key_area_key_application_0a` agree with what they are derived from (when the file has the sources), and, given the game file, that the keys really decrypt it. Every problem (file missing, a title.keys file, a key missing, cut off or wrong) gets its own message and exit code 3, so the launcher can send the user back to the keys field; `inspect` reports the same in its `prod.keys:` line, and `extract` and `install` check the keys before they write anything.
-- About 15 GiB free for the RomFS image.
+- The game file and prod.keys stay where they are: the game reads its data (the RomFS) straight from the game file, decrypting as it reads, with the key derived from prod.keys at each start (it is never stored). Only a developer's decrypted copy (`--romfs-image`) needs about 15 GiB more.
 
 ```powershell
 work/port/build/b3setup inspect "bayonetta 3/Bayonetta 3 [01004A4010FEA000][v0](Conv).nsp"
@@ -54,7 +54,7 @@ work/port/build/b3setup code
 
 It writes `<mod>.functions.tsv` into `work/analysis/` for every module: every function, with its bounds, how it was found (unwind table, symbol, PLT stub, call target, pointer in data), name, and call statistics. The recompiler reads this file.
 
-**Everything at once:** `b3setup install <game.nsp>` runs extract (with the RomFS image), code and layout, then `b3recomp gen` and `b3recomp build`, and puts `b3game.dll` next to `b3setup`. This is the end user's setup; the launcher will run it. Options: `--keys`, `--work DIR` (default `work`), `--runtime DIR` (where `b3port` is; default the folder of `b3setup`), `--recomp EXE`, `--opt N`.
+**Everything at once:** `b3setup install <game.nsp>` runs extract, code and layout, then `b3recomp gen` and `b3recomp build`, and puts `b3game.dll` next to `b3setup`. This is the end user's setup; the launcher will run it. `layout.txt` points the game at the game file (`romfs-nca <offset> <size> <game file>` and `keys <prod.keys>`), so no RomFS copy is written; if either file is moved later, the launcher and `b3port` say so. Options: `--keys`, `--work DIR` (default `work`), `--runtime DIR` (where `b3port` is; default the folder of `b3setup`), `--recomp EXE`, `--opt N`, `--romfs-image` (write the decrypted `romfs.bin` and use it instead). `b3setup layout <game.nsp>` does the same for a developer's `layout.txt`; without the game file it uses `work/romfs.bin`.
 
 Developer reports (Python): `python tools/b3.py code` also writes:
 - `<mod>.code.json`: instruction-class counts, system registers, syscall sites, which imports are called most, indirect-branch statistics, coverage gaps
@@ -167,7 +167,7 @@ What the runtime has so far:
 - `mm:u`: video clock requests.
 - `nvdrv`, `vi`: handled by Eden's code in `b3gpu`.
 - `fsp-srv`:
-  - RomFS from `work/romfs.bin`; extract it with `b3setup extract <nsp> --romfs-image`.
+  - RomFS straight from the game file (layout line `romfs-nca`), decrypted with AES-CTR as it is read (AES-NI: several GB/s), or from a decrypted `romfs.bin` (layout line `romfs`; `b3setup extract <nsp> --romfs-image`).
   - Save data and SD card as folders in `work/userdata/`.
 
 Unimplemented commands stop the run with the service name, command id and arguments. Set `B3_LENIENT=1` to let them return success instead, for exploration only.
