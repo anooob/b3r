@@ -428,9 +428,17 @@ int cmd_install(const Args& a, const fs::path& self) {
         if (run(args) != 0) throw Error("recompiling " + m.name + " failed");
     }
     std::printf("Building the game library\n");
-    if (run({u8(recomp), "build", u8(port / "gen"), u8(lib), "--runtime-lib", u8(runtime_lib), "--opt", a.get("opt", "2"),
-             "--obj-dir", u8(port / "game-obj")}) != 0)
-        throw Error("building the game library failed");
+    std::vector<std::string> build = {u8(recomp), "build", u8(port / "gen"), u8(lib), "--runtime-lib", u8(runtime_lib),
+                                      "--opt", a.get("opt", "2"), "--obj-dir", u8(port / "game-obj")};
+    // The release bundle brings its own clang and lld (toolchain/bin next to bin/, with clang's
+    // headers in toolchain/lib as in an LLVM install); otherwise b3recomp finds an installed LLVM.
+#ifdef _WIN32
+    const fs::path bundled = recomp.parent_path().parent_path() / "toolchain" / "bin", clang = bundled / "clang.exe";
+#else
+    const fs::path bundled = recomp.parent_path().parent_path() / "toolchain" / "bin", clang = bundled / "clang";
+#endif
+    if (fs::is_regular_file(clang, ec)) build.insert(build.end(), {"--toolchain", u8(bundled)});
+    if (run(build) != 0) throw Error("building the game library failed");
     std::printf("\nReady to play (%.0f s). Layout: %s\n",
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), u8(port / "layout.txt").c_str());
     return 0;

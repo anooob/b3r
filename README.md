@@ -239,6 +239,31 @@ python tools/build_eden.py --package work/b3gpu-package
 - **Window:** Win32 only (`runtime/eden/glue/window_win32.cpp`). There is no Linux window backend yet, and nothing has been run on Linux.
 - **Device loss:** the process exits at once if the GPU device is lost, and the Vulkan driver pipeline cache is off.
 
+## Release bundle
+
+```powershell
+python tools/make_release.py
+```
+
+builds what a player downloads: `work/release/b3port-<version>-win64.zip` (about 76 MiB, 210 MiB unpacked) and, next to it, the corresponding source (`b3port-<version>-source/`, from `release_legal.py source`). The version is `git describe`; uncommitted changes are refused, since the release has to match a commit (`--allow-dirty` for a test build, `--no-source` to skip the source archives, `--gpu DIR` to use an existing b3gpu package). The recompiler and the runtime are built from scratch in `work/release/build`, never taken from a developer build folder, and b3gpu comes from `build_eden.py --package`.
+
+The bundle is a portable folder; the player unpacks it anywhere they can write to and starts `b3launcher.exe`:
+
+| | |
+|---|---|
+| `b3launcher.exe` | setup, settings, Play |
+| `bin/` | `b3port` (with `b3port.lib`, which the game library links against), `b3setup`, `b3recomp`, `b3gpu.dll`, FFmpeg's `avcodec`/`avutil`. Setup writes `b3game.dll` here. |
+| `include/` | the headers the game code is compiled against (`b3recomp` looks in `<its folder>/../include`) |
+| `toolchain/` | `clang.exe` and `lld-link.exe` from the installed LLVM release, unmodified, with clang's headers in `lib/clang/<major>/include`; `b3setup` passes it to `b3recomp` with `--toolchain`. Nothing else of LLVM is needed: the game library links with `/nodefaultlib`. |
+| `manifests/` | the supported game build (hashes only) |
+| `LICENSE.txt`, `THIRD_PARTY_NOTICES.md`, `SOURCE.md`, `licenses/` | from `release_legal.py notices --llvm` |
+| `b3bundle.txt` | version, commit, recompiler build ID, b3gpu interface and Eden commit, LLVM version, SHA-256 of every file |
+| `data/` | not in the bundle: created by setup, the bundle's `work/` (layout, analysis, settings, logs, saves) |
+
+The launcher knows it is in a bundle when `bin/b3port.exe` is next to it; then it runs `b3setup install --work data --runtime bin`.
+
+Before zipping, the bundle is checked, and the release fails on any finding: a file outside the list above; a name only game-derived files have (`b3game`, `layout.txt`, `*.keys`, `*.nsp`/`*.nca`/`*.nso`, ExeFS file names, `romfs*`, generated code, logs) or a `data`/`gen`/`analysis`/`exefs`/`userdata` folder; a file identical (size, then SHA-256) to anything in `work/` other than the tool builds (`eden-build`, `ffmpeg`, `b3gpu-package`, `tools`, `release`, and the runtime programs in `port*/build`); and the path of the user folder of the PC that built it, in any file (UTF-8 or UTF-16). Tested by planting a `b3game.dll`, a `data/` folder, a copy of `main.npdm` renamed to `.json`, and a user-folder path: all four were caught.
+
 ## License
 
 GPL-3.0 (see [LICENSE](LICENSE)). The project includes code derived from [Eden](https://git.eden-emu.dev/eden-emu/eden), itself a fork of yuzu. Ported files keep their original copyright and SPDX headers.

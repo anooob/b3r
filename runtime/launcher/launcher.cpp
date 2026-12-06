@@ -1,6 +1,7 @@
 // b3launcher: sets the game up on first run, then picks the display and graphics settings, saves
-// them to settings.ini and starts b3port. It lives next to b3port in the build folder and finds
-// layout.txt one level up (work/port), as tools/build_port.py and `b3setup install` lay them out.
+// them to settings.ini and starts b3port. In the developer tree it lives next to b3port in the build
+// folder and finds layout.txt one level up (work/port), as tools/build_port.py and `b3setup install`
+// lay them out. In the release bundle it sits above bin/ (b3port, b3setup) and data/ (work/).
 //
 // Setup screen (shown while the game is not set up: no layout.txt or game library, a library from
 // another version, or a game file or prod.keys that moved): the user picks the game file and
@@ -51,7 +52,7 @@ namespace fs = std::filesystem;
 namespace {
 
 struct Paths {
-    fs::path exe_dir, port, game, layout, settings, log, romfs;
+    fs::path exe_dir, bin_dir, port, game, layout, settings, log, romfs;  // bin_dir: b3port, b3setup, b3game
     fs::path game_file, keys;  // RomFS straight from the game file (layout "romfs-nca" and "keys")
 };
 
@@ -127,13 +128,25 @@ void find_paths(State& st, const char* layout_arg) {
     Paths& p = st.paths;
     p.exe_dir = from_u8(SDL_GetBasePath());
 #ifdef _WIN32
-    p.port = p.exe_dir / "b3port.exe";
-    p.game = p.exe_dir / "b3game.dll";  // the recompiled game code, built from the user's dump
+    const char* port_name = "b3port.exe";
 #else
-    p.port = p.exe_dir / "b3port";
-    p.game = p.exe_dir / "libb3game.so";
+    const char* port_name = "b3port";
 #endif
-    p.layout = layout_arg ? fs::absolute(from_u8(layout_arg)) : (p.exe_dir / ".." / "layout.txt").lexically_normal();
+    // The release bundle (tools/make_release.py) has the launcher on top, the programs in bin/ and
+    // everything setup writes in data/ (work/ of the developer tree). In the developer tree the
+    // launcher sits next to b3port in work/port/build, with layout.txt one level up.
+    std::error_code ec;
+    const bool bundle = fs::is_regular_file(p.exe_dir / "bin" / port_name, ec);
+    p.bin_dir = bundle ? p.exe_dir / "bin" : p.exe_dir;
+    p.port = p.bin_dir / port_name;
+#ifdef _WIN32
+    p.game = p.bin_dir / "b3game.dll";  // the recompiled game code, built from the user's dump
+#else
+    p.game = p.bin_dir / "libb3game.so";
+#endif
+    p.layout = layout_arg ? fs::absolute(from_u8(layout_arg))
+               : bundle   ? p.exe_dir / "data" / "port" / "layout.txt"
+                          : (p.exe_dir / ".." / "layout.txt").lexically_normal();
     p.settings = b3::settings_path_for(p.layout);
     p.log = p.layout.parent_path() / "b3port.log";
     p.romfs.clear();
@@ -439,11 +452,11 @@ void start_setup(State& st) {
     fs::create_directories(work_dir(st), ec);
     SDL_IOStream* log = SDL_IOFromFile(u8(setup_log(st)).c_str(), "w");
 #ifdef _WIN32
-    const std::string exe = u8(st.paths.exe_dir / "b3setup.exe");
+    const std::string exe = u8(st.paths.bin_dir / "b3setup.exe");
 #else
-    const std::string exe = u8(st.paths.exe_dir / "b3setup");
+    const std::string exe = u8(st.paths.bin_dir / "b3setup");
 #endif
-    const std::string work = u8(work_dir(st)), runtime = u8(st.paths.exe_dir);
+    const std::string work = u8(work_dir(st)), runtime = u8(st.paths.bin_dir);
     const std::string analysis = u8(work_dir(st) / "analysis"), port = u8(st.paths.layout.parent_path());
     su.paths_only = st.setup_kind == State::SetupKind::Paths;
     const char* install[] = {exe.c_str(), "install", su.game,           "--keys", su.keys, "--work", work.c_str(),
