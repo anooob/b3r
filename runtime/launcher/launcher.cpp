@@ -5,7 +5,7 @@
 // Setup screen (shown while the game is not set up: no layout.txt or game library, a library from
 // another version, or a game file or prod.keys that moved): the user picks the game file and
 // prod.keys (Browse, or drag them onto the window), the launcher checks them with b3setup's own
-// code, and Set up runs `b3setup install` (output in work/setup.log).
+// code, and Set up runs `b3setup install` (output in work/setup.log; Cancel stops it).
 //
 //   b3launcher [--layout <layout.txt>] [--play] [files...]
 //
@@ -89,8 +89,10 @@ struct Setup {
     SDL_Process* proc = nullptr;
 #ifdef _WIN32
     HANDLE handle = nullptr;
+    HANDLE job = nullptr;  // b3setup and everything it starts (b3recomp, clang): Cancel ends them all
 #endif
     Uint64 started = 0, tail_read = 0;
+    bool cancelled = false;
     std::string last_line;  // the newest line of setup.log
 };
 
@@ -455,15 +457,45 @@ void start_setup(State& st) {
         return;
     }
 #ifdef _WIN32
+    // Into a job object that ends every process in it when Cancel is pressed or the launcher
+    // closes. Processes b3setup starts join the job by themselves; it starts none in the moment
+    // before it is put there (it reads the game file first).
     const auto pid = DWORD(SDL_GetNumberProperty(SDL_GetProcessProperties(su.proc), SDL_PROP_PROCESS_PID_NUMBER, 0));
-    su.handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
+    su.handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE | PROCESS_SET_QUOTA | PROCESS_TERMINATE,
+                            FALSE, pid);
+    su.job = CreateJobObjectW(nullptr, nullptr);
+    if (su.job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
+        li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(su.job, JobObjectExtendedLimitInformation, &li, sizeof li) || !su.handle ||
+            !AssignProcessToJobObject(su.job, su.handle)) {
+            CloseHandle(su.job);
+            su.job = nullptr;
+        }
+    }
 #endif
     su.started = SDL_GetTicks();
+    su.cancelled = false;
     su.last_line.clear();
     say(st, "", false);
 }
 
-// The last non-empty line of setup.log (progress lines end in \r, so split on both).
+// Stops setup and everything it started. Compiled files are kept, so the next Set up goes on
+// from there.
+void cancel_setup(State& st) {
+    Setup& su = st.setup;
+    if (!su.proc) return;
+    su.cancelled = true;
+#ifdef _WIN32
+    if (su.job) {
+        TerminateJobObject(su.job, 1);
+        return;
+    }
+#endif
+    SDL_KillProcess(su.proc, true);  // without a job (or off Windows), only b3setup itself
+}
+
+// The last non-empty line of setup.log.
 std::string last_log_line(const fs::path& log) {
     std::ifstream f(log, std::ios::binary | std::ios::ate);
     if (!f) return {};
@@ -512,11 +544,17 @@ void poll_setup(State& st) {
         CloseHandle(su.handle);
         su.handle = nullptr;
     }
+    if (su.job) {
+        CloseHandle(su.job);  // ends anything b3setup left running
+        su.job = nullptr;
+    }
 #endif
     find_paths(st, st.layout_arg);
     check(st);
     const unsigned secs = unsigned((SDL_GetTicks() - su.started) / 1000);
-    if (code == 0 && !st.needs_setup)
+    if (su.cancelled)
+        say(st, "Setup cancelled. Set up again to go on: the game code compiled so far is kept.", false);
+    else if (code == 0 && !st.needs_setup)
         say(st, std::format("Setup finished in {}:{:02}. Ready to play.", secs / 60, secs % 60), false);
     else if (code == 3)
         say(st, "Setup stopped: a problem with prod.keys. Details are in setup.log.", true);
@@ -600,15 +638,21 @@ void draw_setup(State& st, SDL_Window* window) {
 
     const float w = ImGui::GetContentRegionAvail().x;
     const bool ready = su.picks.game.status == FileCheck::Ok && su.picks.keys.status == FileCheck::Ok;
-    ImGui::BeginDisabled(busy || !ready || std::any_of(st.problems.begin(), st.problems.end(), [](const std::string& p) {
-                             return p.rfind("b3port is missing", 0) == 0;
-                         }));
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4{0.20f, 0.45f, 0.75f, 1});
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4{0.26f, 0.53f, 0.86f, 1});
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4{0.16f, 0.38f, 0.66f, 1});
-    if (ImGui::Button("Set up", {w * 0.75f, button_h})) start_setup(st);
-    ImGui::PopStyleColor(3);
-    ImGui::EndDisabled();
+    if (busy) {
+        ImGui::BeginDisabled(su.cancelled);
+        if (ImGui::Button(su.cancelled ? "Cancelling..." : "Cancel", {w * 0.75f, button_h})) cancel_setup(st);
+        ImGui::EndDisabled();
+    } else {
+        ImGui::BeginDisabled(!ready || std::any_of(st.problems.begin(), st.problems.end(), [](const std::string& p) {
+                                 return p.rfind("b3port is missing", 0) == 0;
+                             }));
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4{0.20f, 0.45f, 0.75f, 1});
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4{0.26f, 0.53f, 0.86f, 1});
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4{0.16f, 0.38f, 0.66f, 1});
+        if (ImGui::Button("Set up", {w * 0.75f, button_h})) start_setup(st);
+        ImGui::PopStyleColor(3);
+        ImGui::EndDisabled();
+    }
     ImGui::SameLine();
     ImGui::BeginDisabled(!fs::exists(setup_log(st)));
     if (ImGui::Button("Log", {-FLT_MIN, button_h})) SDL_OpenURL(("file:///" + u8(setup_log(st))).c_str());
@@ -928,6 +972,7 @@ int main(int argc, char** argv) {
             }
         }
     }
+    cancel_setup(st);  // closing the window during setup stops it (and everything it started)
 
     ImGui_ImplSDLRenderer3_Shutdown();
     ImGui_ImplSDL3_Shutdown();

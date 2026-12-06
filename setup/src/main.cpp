@@ -384,6 +384,8 @@ RomfsSource romfs_from_game(const Args& a, const fs::path& self) {
 
 int cmd_install(const Args& a, const fs::path& self) {
     const auto t0 = std::chrono::steady_clock::now();
+    // The launcher shows this output as it comes: no buffering when stdout is a file.
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     const fs::path work = fs::absolute(upath(a.get("work", "work")));
     const fs::path runtime = a.opt.count("runtime") ? fs::absolute(upath(a.get("runtime"))) : self;
     const fs::path recomp = find_recomp(a, self);
