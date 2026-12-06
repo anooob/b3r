@@ -1,10 +1,16 @@
-// b3launcher: picks the display and graphics settings, saves them to settings.ini and starts
-// b3port. It lives next to b3port in the build folder and finds layout.txt one level up
-// (work/port), as tools/build_port.py lays them out.
+// b3launcher: sets the game up on first run, then picks the display and graphics settings, saves
+// them to settings.ini and starts b3port. It lives next to b3port in the build folder and finds
+// layout.txt one level up (work/port), as tools/build_port.py and `b3setup install` lay them out.
 //
-//   b3launcher [--layout <layout.txt>] [--play]
+// Setup screen (shown while the game is not set up: no layout.txt or game library, a library from
+// another version, or a game file or prod.keys that moved): the user picks the game file and
+// prod.keys (Browse, or drag them onto the window), the launcher checks them with b3setup's own
+// code, and Set up runs `b3setup install` (output in work/setup.log).
 //
-// --play starts the game at once with the saved settings (for a desktop shortcut).
+//   b3launcher [--layout <layout.txt>] [--play] [files...]
+//
+// --play starts the game at once with the saved settings (for a desktop shortcut). Files go to the
+// setup screen as if dropped on the window (dragging the game file onto b3launcher.exe, "Open with").
 //
 // The game's output goes to b3port.log next to layout.txt. The launcher hides while the game runs
 // and closes when it ends normally; if the game fails, it comes back with the exit code and the log.
@@ -12,13 +18,19 @@
 #include <SDL3/SDL_main.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <functional>
 #include <fstream>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -31,6 +43,7 @@
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_sdlrenderer3.h"
 #include "b3_build_id.h"
+#include "game.hpp"  // b3setup's library: identifies the game file and checks prod.keys
 #include "settings.hpp"
 
 namespace fs = std::filesystem;
@@ -49,8 +62,43 @@ struct Display {
     std::vector<SDL_DisplayMode> modes;  // fullscreen modes, largest first
 };
 
+// What the setup screen knows about one picked file.
+struct FileCheck {
+    enum Status { Empty, Checking, Ok, Bad } status = Empty;
+    std::string text;
+};
+struct Picks {
+    FileCheck game, keys;
+};
+
+struct Setup {
+    char game[2048] = {}, keys[2048] = {};  // the path fields (UTF-8)
+    std::string checked_game, checked_keys;  // what the last check was started for
+    // The check runs on its own thread; the newest one wins.
+    struct Shared {
+        std::mutex m;
+        uint64_t gen = 0, done = 0;
+        Picks result;
+    };
+    std::shared_ptr<Shared> shared = std::make_shared<Shared>();
+    Picks picks;
+    // File dialogs answer on another thread.
+    std::mutex dialog_m;
+    std::optional<std::string> dialog_game, dialog_keys;
+    // The running `b3setup install`.
+    SDL_Process* proc = nullptr;
+#ifdef _WIN32
+    HANDLE handle = nullptr;
+#endif
+    Uint64 started = 0, tail_read = 0;
+    std::string last_line;  // the newest line of setup.log
+};
+
 struct State {
+    const char* layout_arg = nullptr;
     Paths paths;
+    bool needs_setup = false;  // the setup screen instead of the settings
+    Setup setup;
     b3::Settings s;
     std::vector<Display> displays;
     std::vector<std::string> problems;  // reasons the game cannot start
@@ -101,34 +149,40 @@ void find_paths(State& st, const char* layout_arg) {
     }
 }
 
+// Fills st.problems. Everything except a missing b3port is fixed by setting the game up (again).
 void check(State& st) {
     st.problems.clear();
+    st.needs_setup = false;
+    const auto setup_problem = [&](std::string p) {
+        st.problems.push_back(std::move(p));
+        st.needs_setup = true;
+    };
     std::error_code ec;
     if (!fs::exists(st.paths.port, ec))
-        st.problems.push_back("b3port is missing next to the launcher (run tools/build_port.py)");
+        st.problems.push_back("b3port is missing next to the launcher: reinstall the port");
     if (!fs::exists(st.paths.game, ec)) {
-        st.problems.push_back("the game library is missing: " + u8(st.paths.game) + " (run tools/build_port.py)");
+        setup_problem("the game is not set up yet");
     } else {
         // b3game.stamp, written by `b3recomp build`, starts with the ID of the recompiler that built
         // the library. A library from another version of the port has to be rebuilt.
         std::string first;
         if (std::ifstream f{fs::path(st.paths.game).replace_extension(".stamp")}) std::getline(f, first);
         if (first != std::string("recomp ") + B3_RECOMP_ID)
-            st.problems.push_back("the game library was built by another version of the port and has to be rebuilt "
-                                  "(run tools/build_port.py)");
+            setup_problem("the game code was built by another version of the port and has to be built again");
     }
-    if (!fs::exists(st.paths.layout, ec))
-        st.problems.push_back("layout.txt is missing: " + u8(st.paths.layout) + " (run tools/build_port.py)");
+    if (!fs::exists(st.paths.layout, ec)) {
+        if (!st.needs_setup) setup_problem("the game's setup is incomplete (no layout.txt): set it up again");
+    }
     else if (!st.paths.game_file.empty()) {
         // The game reads its data straight from the game file, with the key from prod.keys.
         if (!fs::is_regular_file(st.paths.game_file, ec))
-            st.problems.push_back("the game file is missing: " + u8(st.paths.game_file) +
-                                  " (moved or deleted? put it back, or run setup again with its new place)");
+            setup_problem("the game file is missing: " + u8(st.paths.game_file) +
+                          " (moved or deleted? put it back, or select its new place)");
         if (st.paths.keys.empty() || !fs::is_regular_file(st.paths.keys, ec))
-            st.problems.push_back("prod.keys is missing: " + u8(st.paths.keys) +
-                                  " (moved or deleted? put it back, or run setup again with its new place)");
+            setup_problem("prod.keys is missing: " + u8(st.paths.keys) +
+                          " (moved or deleted? put it back, or select its new place)");
     } else if (st.paths.romfs.empty() || !fs::exists(st.paths.romfs, ec))
-        st.problems.push_back("RomFS image not found (run: b3setup extract <game.nsp> --romfs-image)");
+        setup_problem("the game data (RomFS image) is missing");
 }
 
 void find_displays(State& st) {
@@ -242,6 +296,324 @@ void help(const char* text) {
     ImGui::TextUnformatted(text);
     ImGui::PopTextWrapPos();
     ImGui::PopStyleColor();
+}
+
+// ---------------------------------------------------------------- setup screen
+fs::path work_dir(const State& st) { return st.paths.layout.parent_path().parent_path(); }  // work/port/layout.txt
+fs::path setup_log(const State& st) { return work_dir(st) / "setup.log"; }
+
+// b3setup's messages start in lower case ("this file is an update ..."); show them as sentences.
+std::string sentence(std::string s) {
+    if (!s.empty()) s[0] = char(std::toupper((unsigned char)s[0]));
+    if (!s.empty() && s.back() != '.') s += '.';
+    return s;
+}
+
+// Checks the picked files with b3setup's code: is the game file the supported build (and if not,
+// what it is), does prod.keys have the keys, and do they decrypt this game file.
+Picks check_picks(const fs::path& exe_dir, const std::string& game, const std::string& keys) {
+    Picks p;
+    std::vector<b3s::Manifest> ms;
+    try {
+        ms = b3s::load_manifests(b3s::find_manifest_dir(exe_dir));
+    } catch (const std::exception&) {
+    }
+    if (ms.empty()) {
+        p.game = {FileCheck::Bad, "The list of supported builds (manifests/) is missing: reinstall the port."};
+        return p;
+    }
+    std::optional<b3s::Keys> k;
+    if (!keys.empty()) {
+        try {
+            k = b3s::Keys::load(b3s::upath(keys));
+            for (const auto& m : ms) k->check(m.key_generation());
+            p.keys = {FileCheck::Ok, "Has the keys this game needs."};
+        } catch (const std::exception& e) {
+            p.keys = {FileCheck::Bad, sentence(e.what())};
+            k.reset();
+        }
+    }
+    if (!game.empty()) {
+        try {
+            const b3s::GameFile g = b3s::open_game_file(b3s::upath(game), ms, k ? &*k : nullptr);
+            p.game = {FileCheck::Ok, std::format("{} [{}] v{}: the supported build.", g.manifest->title(),
+                                                 g.manifest->title_id(), g.manifest->version())};
+            if (k) {
+                try {
+                    // Decrypts the Program NCA's header and key area and checks them against its hashes.
+                    b3s::Nca nca(*g.file, g.program->offset, g.program->size, *k);
+                    p.keys = {FileCheck::Ok, "Works with this game file."};
+                } catch (const std::exception& e) {
+                    p.keys = {FileCheck::Bad, sentence(e.what())};
+                }
+            }
+        } catch (const std::exception& e) {
+            p.game = {FileCheck::Bad, sentence(e.what())};
+        }
+    }
+    return p;
+}
+
+// Starts a check when a field changed since the last one.
+void recheck(State& st) {
+    Setup& su = st.setup;
+    if (su.game == su.checked_game && su.keys == su.checked_keys) return;
+    su.checked_game = su.game;
+    su.checked_keys = su.keys;
+    uint64_t gen;
+    {
+        std::lock_guard lock(su.shared->m);
+        gen = ++su.shared->gen;
+    }
+    std::thread([sh = su.shared, gen, exe = st.paths.exe_dir, g = su.checked_game, k = su.checked_keys] {
+        Picks p = check_picks(exe, g, k);
+        std::lock_guard lock(sh->m);
+        if (sh->gen == gen) sh->result = std::move(p), sh->done = gen;
+    }).detach();
+}
+
+void set_field(char (&field)[2048], const std::string& value) {
+    std::snprintf(field, sizeof field, "%s", value.c_str());
+}
+
+// Fills the fields from the last setup (layout.txt) and the usual place of prod.keys.
+void prefill(State& st) {
+    std::error_code ec;
+    if (!st.setup.game[0] && !st.paths.game_file.empty()) set_field(st.setup.game, u8(st.paths.game_file));
+    if (!st.setup.keys[0]) {
+        if (!st.paths.keys.empty() && fs::is_regular_file(st.paths.keys, ec)) set_field(st.setup.keys, u8(st.paths.keys));
+        else if (fs::is_regular_file(b3s::default_keys_path(), ec)) set_field(st.setup.keys, u8(b3s::default_keys_path()));
+    }
+    recheck(st);
+}
+
+void SDLCALL on_game_picked(void* user, const char* const* files, int) {
+    if (!files || !files[0]) return;  // cancelled or failed
+    Setup& su = static_cast<State*>(user)->setup;
+    std::lock_guard lock(su.dialog_m);
+    su.dialog_game = files[0];
+}
+
+void SDLCALL on_keys_picked(void* user, const char* const* files, int) {
+    if (!files || !files[0]) return;
+    Setup& su = static_cast<State*>(user)->setup;
+    std::lock_guard lock(su.dialog_m);
+    su.dialog_keys = files[0];
+}
+
+void browse(State& st, SDL_Window* window, bool keys) {
+    static const SDL_DialogFileFilter game_filter[] = {{"Nintendo Switch game (NSP)", "nsp"}, {"All files", "*"}};
+    static const SDL_DialogFileFilter keys_filter[] = {{"Console keys (prod.keys)", "keys"}, {"All files", "*"}};
+    // Start in the folder of what is picked already.
+    const std::string current = keys ? st.setup.keys : st.setup.game;
+    std::error_code ec;
+    std::string start;
+    if (!current.empty() && fs::is_directory(from_u8(current.c_str()).parent_path(), ec))
+        start = u8(from_u8(current.c_str()).parent_path());
+    SDL_ShowOpenFileDialog(keys ? on_keys_picked : on_game_picked, &st, window, keys ? keys_filter : game_filter, 2,
+                           start.empty() ? nullptr : start.c_str(), false);
+}
+
+// A file dragged onto the window: prod.keys (or any .keys file) goes to the keys, anything else to the game.
+void dropped(State& st, const char* file) {
+    const fs::path p = from_u8(file);
+    std::string ext = u8(p.extension());
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    set_field(ext == ".keys" ? st.setup.keys : st.setup.game, file);
+}
+
+void start_setup(State& st) {
+    Setup& su = st.setup;
+    std::error_code ec;
+    fs::create_directories(work_dir(st), ec);
+    SDL_IOStream* log = SDL_IOFromFile(u8(setup_log(st)).c_str(), "w");
+#ifdef _WIN32
+    const std::string exe = u8(st.paths.exe_dir / "b3setup.exe");
+#else
+    const std::string exe = u8(st.paths.exe_dir / "b3setup");
+#endif
+    const std::string work = u8(work_dir(st)), runtime = u8(st.paths.exe_dir);
+    const char* args[] = {exe.c_str(), "install", su.game,           "--keys", su.keys, "--work", work.c_str(),
+                          "--runtime", runtime.c_str(), nullptr};
+    const SDL_PropertiesID p = SDL_CreateProperties();
+    SDL_SetPointerProperty(p, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void*)args);
+    SDL_SetStringProperty(p, SDL_PROP_PROCESS_CREATE_WORKING_DIRECTORY_STRING, work.c_str());
+    SDL_SetNumberProperty(p, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_NULL);
+    if (log) {
+        SDL_SetNumberProperty(p, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_REDIRECT);
+        SDL_SetPointerProperty(p, SDL_PROP_PROCESS_CREATE_STDOUT_POINTER, log);
+        SDL_SetBooleanProperty(p, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
+    }
+#ifdef _WIN32
+    SDL_SetBooleanProperty(p, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);  // no console window
+#endif
+    su.proc = SDL_CreateProcessWithProperties(p);
+    SDL_DestroyProperties(p);
+    if (log) SDL_CloseIO(log);
+    if (!su.proc) {
+        say(st, std::string("Cannot start setup: ") + SDL_GetError(), true);
+        return;
+    }
+#ifdef _WIN32
+    const auto pid = DWORD(SDL_GetNumberProperty(SDL_GetProcessProperties(su.proc), SDL_PROP_PROCESS_PID_NUMBER, 0));
+    su.handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
+#endif
+    su.started = SDL_GetTicks();
+    su.last_line.clear();
+    say(st, "", false);
+}
+
+// The last non-empty line of setup.log (progress lines end in \r, so split on both).
+std::string last_log_line(const fs::path& log) {
+    std::ifstream f(log, std::ios::binary | std::ios::ate);
+    if (!f) return {};
+    const std::streamoff size = f.tellg(), n = std::min<std::streamoff>(size, 4096);
+    std::string tail(size_t(n), '\0');
+    f.seekg(size - n);
+    f.read(tail.data(), n);
+    size_t end = tail.find_last_not_of("\r\n \t");
+    if (end == std::string::npos) return {};
+    size_t start = tail.find_last_of("\r\n", end);
+    return tail.substr(start == std::string::npos ? 0 : start + 1, end - (start == std::string::npos ? 0 : start + 1) + 1);
+}
+
+// Called every frame: picks up dialog results and check results, and notices when setup ends.
+void poll_setup(State& st) {
+    Setup& su = st.setup;
+    {
+        std::lock_guard lock(su.dialog_m);
+        if (su.dialog_game) set_field(su.game, *su.dialog_game), su.dialog_game.reset();
+        if (su.dialog_keys) set_field(su.keys, *su.dialog_keys), su.dialog_keys.reset();
+    }
+    recheck(st);
+    {
+        std::lock_guard lock(su.shared->m);
+        if (su.shared->done == su.shared->gen) su.picks = su.shared->result;
+        else {
+            if (su.game[0]) su.picks.game = {FileCheck::Checking, "Checking..."};
+            if (su.keys[0]) su.picks.keys = {FileCheck::Checking, "Checking..."};
+        }
+        if (!su.game[0]) su.picks.game = {};
+        if (!su.keys[0]) su.picks.keys = {};
+    }
+    if (!su.proc) return;
+    if (SDL_GetTicks() - su.tail_read > 300) {
+        su.tail_read = SDL_GetTicks();
+        su.last_line = last_log_line(setup_log(st));
+    }
+    int code = 0;
+    if (!SDL_WaitProcess(su.proc, false, &code)) return;
+    SDL_DestroyProcess(su.proc);
+    su.proc = nullptr;
+#ifdef _WIN32
+    if (su.handle) {
+        DWORD rc = 0;
+        if (GetExitCodeProcess(su.handle, &rc)) code = int(rc);
+        CloseHandle(su.handle);
+        su.handle = nullptr;
+    }
+#endif
+    find_paths(st, st.layout_arg);
+    check(st);
+    const unsigned secs = unsigned((SDL_GetTicks() - su.started) / 1000);
+    if (code == 0 && !st.needs_setup)
+        say(st, std::format("Setup finished in {}:{:02}. Ready to play.", secs / 60, secs % 60), false);
+    else if (code == 3)
+        say(st, "Setup stopped: a problem with prod.keys. Details are in setup.log.", true);
+    else
+        say(st, std::format("Setup failed (exit code {}). Details are in setup.log.", code), true);
+}
+
+void file_row(const char* label, float label_w, char (&field)[2048], const FileCheck& c, bool busy,
+              const std::function<void()>& on_browse) {
+    ImGui::PushID(label);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(label);
+    ImGui::SameLine(label_w);
+    const float browse_w = ImGui::CalcTextSize("Browse...").x + ImGui::GetStyle().FramePadding.x * 2;
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - browse_w - ImGui::GetStyle().ItemSpacing.x);
+    ImGui::BeginDisabled(busy);
+    ImGui::InputText("##path", field, sizeof field);
+    ImGui::SameLine();
+    if (ImGui::Button("Browse...")) on_browse();
+    ImGui::EndDisabled();
+    if (c.status != FileCheck::Empty) {
+        ImGui::SetCursorPosX(label_w);
+        const ImVec4 color = c.status == FileCheck::Ok    ? ImVec4{0.5f, 0.85f, 0.5f, 1}
+                             : c.status == FileCheck::Bad ? ImVec4{1.0f, 0.45f, 0.4f, 1}
+                                                          : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+        ImGui::PushStyleColor(ImGuiCol_Text, color);
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextUnformatted(c.text.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+    }
+    ImGui::PopID();
+}
+
+void draw_setup(State& st, SDL_Window* window) {
+    Setup& su = st.setup;
+    const bool busy = su.proc != nullptr;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->WorkPos);
+    ImGui::SetNextWindowSize(vp->WorkSize);
+    ImGui::Begin("setup", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoBringToFrontOnFocus);
+    const float label_w = ImGui::CalcTextSize("prod.keys").x + ImGui::GetStyle().ItemSpacing.x * 3;
+
+    heading("Set up the game");
+    help("This port contains no game. Select your own dump of Bayonetta 3 (the base game, version 1.0.0, as an "
+         "NSP file) and the prod.keys of your own console. Setup checks them, then builds the game code on this "
+         "PC; that takes several minutes. Both files have to stay where they are: the game reads its data from "
+         "the game file while you play.");
+    ImGui::Spacing();
+    file_row("Game file", label_w, su.game, su.picks.game, busy, [&] { browse(st, window, false); });
+    ImGui::Spacing();
+    file_row("prod.keys", label_w, su.keys, su.picks.keys, busy, [&] { browse(st, window, true); });
+    ImGui::Spacing();
+    help("You can also drag the files onto this window.");
+
+    // Bottom bar: why setup is needed, status, then the buttons.
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float button_h = ImGui::GetFrameHeight() * 1.6f;
+    const int lines = int(st.problems.size()) + (st.message.empty() ? 0 : 1) + (busy ? 2 : 0) + 1;
+    const float bar_h = button_h + lines * ImGui::GetTextLineHeightWithSpacing() + style.ItemSpacing.y * 4 +
+                        style.SeparatorSize;
+    ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY() + style.ItemSpacing.y, ImGui::GetWindowHeight() - bar_h -
+                                                                                     style.WindowPadding.y));
+    ImGui::Separator();
+    for (const std::string& p : st.problems) ImGui::TextDisabled("%s", sentence(p).c_str());
+    if (!st.message.empty())
+        ImGui::TextColored(st.message_error ? ImVec4{1.0f, 0.45f, 0.4f, 1} : ImVec4{0.5f, 0.85f, 0.5f, 1}, "%s",
+                           st.message.c_str());
+    if (busy) {
+        const unsigned secs = unsigned((SDL_GetTicks() - su.started) / 1000);
+        ImGui::Text("Setting up... %u:%02u", secs / 60, secs % 60);
+        ImGui::PushStyleColor(ImGuiCol_Text, style.Colors[ImGuiCol_TextDisabled]);
+        ImGui::TextUnformatted(su.last_line.empty() ? " " : su.last_line.c_str());
+        ImGui::PopStyleColor();
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text, style.Colors[ImGuiCol_TextDisabled]);
+    ImGui::Text("Setup log: %s", u8(setup_log(st)).c_str());
+    ImGui::PopStyleColor();
+
+    const float w = ImGui::GetContentRegionAvail().x;
+    const bool ready = su.picks.game.status == FileCheck::Ok && su.picks.keys.status == FileCheck::Ok;
+    ImGui::BeginDisabled(busy || !ready || std::any_of(st.problems.begin(), st.problems.end(), [](const std::string& p) {
+                             return p.rfind("b3port is missing", 0) == 0;
+                         }));
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4{0.20f, 0.45f, 0.75f, 1});
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4{0.26f, 0.53f, 0.86f, 1});
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4{0.16f, 0.38f, 0.66f, 1});
+    if (ImGui::Button("Set up", {w * 0.75f, button_h})) start_setup(st);
+    ImGui::PopStyleColor(3);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!fs::exists(setup_log(st)));
+    if (ImGui::Button("Log", {-FLT_MIN, button_h})) SDL_OpenURL(("file:///" + u8(setup_log(st))).c_str());
+    ImGui::EndDisabled();
+    ImGui::End();
 }
 
 // Returns true when Play was pressed.
@@ -444,11 +816,12 @@ void apply_style() {
 
 int main(int argc, char** argv) {
     State st;
-    const char* layout_arg = nullptr;
     bool play_now = false;
+    std::vector<std::string> files;  // UTF-8 (SDL_main converts the command line)
     for (int i = 1; i < argc; i++) {
-        if (!std::strcmp(argv[i], "--layout") && i + 1 < argc) layout_arg = argv[++i];
+        if (!std::strcmp(argv[i], "--layout") && i + 1 < argc) st.layout_arg = argv[++i];
         else if (!std::strcmp(argv[i], "--play")) play_now = true;
+        else if (argv[i][0] != '-') files.push_back(argv[i]);
     }
 
     SDL_SetHint(SDL_HINT_APP_NAME, "b3launcher");
@@ -456,7 +829,7 @@ int main(int argc, char** argv) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "b3launcher", SDL_GetError(), nullptr);
         return 1;
     }
-    find_paths(st, layout_arg);
+    find_paths(st, st.layout_arg);
     b3::load_settings(st.paths.settings, st.s);
     find_displays(st);
     if (!st.displays.empty()) st.s.display = std::min<int>(st.s.display, int(st.displays.size()) - 1);
@@ -483,6 +856,10 @@ int main(int argc, char** argv) {
     load_font(scale);
     ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
     ImGui_ImplSDLRenderer3_Init(renderer);
+    if (st.needs_setup) {
+        for (const std::string& f : files) dropped(st, f.c_str());
+        prefill(st);
+    }
 
     if (play_now && st.problems.empty() && !start_game(st)) SDL_ShowWindow(window);
     bool quit = false;
@@ -521,6 +898,7 @@ int main(int argc, char** argv) {
             if (e.type == SDL_EVENT_DISPLAY_ADDED || e.type == SDL_EVENT_DISPLAY_REMOVED ||
                 e.type == SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED)
                 find_displays(st);
+            if (e.type == SDL_EVENT_DROP_FILE && st.needs_setup && !st.setup.proc && e.drop.data) dropped(st, e.drop.data);
         }
         if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) {
             SDL_WaitEventTimeout(nullptr, 100);
@@ -529,7 +907,14 @@ int main(int argc, char** argv) {
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
-        const bool play = draw(st);
+        bool play = false;
+        if (st.needs_setup) {
+            poll_setup(st);
+            if (st.needs_setup) draw_setup(st, window);
+            else play = draw(st);
+        } else {
+            play = draw(st);
+        }
         ImGui::Render();
         SDL_SetRenderDrawColor(renderer, 30, 30, 34, 255);
         SDL_RenderClear(renderer);

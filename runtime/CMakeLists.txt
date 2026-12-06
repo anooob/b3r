@@ -140,7 +140,7 @@ target_compile_options(b3launcher PRIVATE -Wall -Wno-unused-parameter)
 if(WIN32)
   target_compile_definitions(b3launcher PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
-target_link_libraries(b3launcher PRIVATE SDL3::SDL3-static)
+target_link_libraries(b3launcher PRIVATE SDL3::SDL3-static b3setup_core)  # b3setup_core: checks the game file and keys
 
 # b3setup (setup/): decrypts and analyses the user's dump and drives the game library build
 # (`b3setup install`). It goes next to b3port, where the launcher will find it.
