@@ -334,6 +334,53 @@ b3_patch(video_core/renderer_vulkan/vk_texture_cache.cpp "complete upload/copy b
                         .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,]==])
 
 
+# The disk shader cache (gpu/shader/<title>/vulkan.bin) is appended one pipeline at a time, so a
+# process that ends mid-append (crash, killed, closed at the wrong moment) leaves a cut-off last
+# entry. Upstream then deletes the whole cache and every shader compiles again, with stutter; keep
+# the complete entries instead and cut the file back to them.
+b3_patch(video_core/shader_environment.cpp "keep the shader cache when its last entry is cut off"
+    1 [==[        u32 num_envs{};
+        file.read(reinterpret_cast<char*>(&num_envs), sizeof(num_envs));
+        std::vector<FileEnvironment> envs(num_envs);
+        for (FileEnvironment& env : envs) {
+            env.Deserialize(file);
+        }
+        if (envs.front().ShaderStage() == Shader::Stage::Compute) {
+            load_compute(file, std::move(envs.front()));
+        } else {
+            load_graphics(file, std::move(envs));
+        }
+    }]==]
+      [==[        const auto entry_start{file.tellg()}; // b3
+        try {
+            u32 num_envs{};
+            file.read(reinterpret_cast<char*>(&num_envs), sizeof(num_envs));
+            if (num_envs == 0 || num_envs > 8) {
+                throw std::ios_base::failure("invalid entry");
+            }
+            std::vector<FileEnvironment> envs(num_envs);
+            for (FileEnvironment& env : envs) {
+                env.Deserialize(file);
+            }
+            if (envs.front().ShaderStage() == Shader::Stage::Compute) {
+                load_compute(file, std::move(envs.front()));
+            } else {
+                load_graphics(file, std::move(envs));
+            }
+        } catch (const std::exception& e) {
+            const auto keep{static_cast<std::uintmax_t>(static_cast<std::streamoff>(entry_start))};
+            LOG_WARNING(Common_Filesystem, "Pipeline cache {}: the entry at byte {} is incomplete ({}); keeping the entries before it",
+                        Common::FS::PathToUTF8String(filename), keep, e.what());
+            file.close();
+            std::error_code ec;
+            std::filesystem::resize_file(filename, keep, ec);
+            if (ec) {
+                Common::FS::RemoveFile(filename);
+            }
+            return;
+        }
+    }]==])
+
 # ------------------------------------------------------------------ b3gpu
 # One shared library with the GPU emulation and Eden's nvdrv and nvnflinger services. Those service
 # sources are compiled unmodified; the few other core/ headers they include come from shim/.

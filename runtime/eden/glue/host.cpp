@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Implements what Eden's video_core needs from "the system" on top of the runtime:
 // guest memory, CPU write tracking, clocks, and start-up.
+#include <atomic>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -223,8 +226,16 @@ extern "C" int b3gpu_init(const B3GpuHost* host) {
     }
     system.gpu->Start();
     if (v.use_disk_shader_cache.GetValue()) {
+        // Builds every pipeline in gpu/shader/<title>/vulkan.bin before the game starts, so pipelines
+        // seen in earlier runs do not compile (and stutter) in play.
+        const auto t0 = std::chrono::steady_clock::now();
+        std::atomic<size_t> total{0};
         system.gpu->Renderer().ReadRasterizer()->LoadDiskResources(
-            host->program_id, {}, [](VideoCore::LoadCallbackStage, size_t, size_t) {});
+            host->program_id, {}, [&total](VideoCore::LoadCallbackStage, size_t, size_t count) { total = count; });
+        const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        char msg[160];
+        std::snprintf(msg, sizeof(msg), "[gpu] shader cache: %zu pipelines built in %.1f s", total.load(), s);
+        g_host.log(msg);
     }
     b3::StartServices();
     b3::g_ready = true;
