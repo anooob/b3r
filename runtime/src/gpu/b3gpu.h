@@ -63,6 +63,12 @@ typedef struct {
     int scaling_filter;      // B3GPU_FILTER_*
 } B3GpuHost;
 
+// The interface ID b3gpu was built with: a hash of this header (runtime/cmake/b3gpu_interface.cmake).
+// b3port checks it before anything else, so a b3gpu.dll from another version is refused.
+B3GPU_API const char* b3gpu_interface_id(void);
+// Eden's commit b3gpu was built from.
+B3GPU_API const char* b3gpu_eden_commit(void);
+
 // Creates the renderer and the services. Returns 0 on failure.
 B3GPU_API int b3gpu_init(const B3GpuHost* host);
 // The window's drawable size changed, or it was minimised (shown = 0) or restored. Any thread.

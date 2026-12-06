@@ -5,6 +5,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include "b3gpu_interface.h"  // B3GPU_INTERFACE_ID, B3_EDEN_COMMIT (written by runtime/eden/CMakeLists.txt)
 
 #include "common/fs/path_util.h"
 #include "common/logging.h"
@@ -135,6 +136,9 @@ void ServiceContext::CloseEvent(Kernel::KEvent* event) {
 } // namespace Service::KernelHelpers
 
 // ------------------------------------------------------------------ entry points
+extern "C" const char* b3gpu_interface_id(void) { return B3GPU_INTERFACE_ID; }
+extern "C" const char* b3gpu_eden_commit(void) { return B3_EDEN_COMMIT; }
+
 extern "C" int b3gpu_init(const B3GpuHost* host) {
     using namespace Common::FS;
     g_host = *host;

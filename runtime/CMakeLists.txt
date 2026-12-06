@@ -75,17 +75,42 @@ else()
   target_link_libraries(b3port PRIVATE pthread m ${CMAKE_DL_LIBS})
 endif()
 
-# GPU library with Eden's GPU emulation (built by tools/build_eden.py)
-set(B3_EDEN_BUILD "${CMAKE_CURRENT_SOURCE_DIR}/../work/eden-build" CACHE PATH "Build directory of runtime/eden")
+# GPU library with Eden's GPU emulation: Eden's build directory (tools/build_eden.py) or a prebuilt
+# b3gpu package (build_eden.py --package), so b3port can be built without Eden's source. Either
+# has b3gpu.txt with the interface ID it was built for; it must match this b3port's.
+set(B3_GPU_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../work/eden-build" CACHE PATH "b3gpu: Eden build directory or b3gpu package")
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/b3gpu_interface.cmake)
+b3gpu_interface_id(B3GPU_ID "${CMAKE_CURRENT_BINARY_DIR}/b3gpu_interface.h")
+if(WIN32)
+  set(B3GPU_FILES "${B3_GPU_DIR}/b3gpu.lib" "${B3_GPU_DIR}/b3gpu.dll")
+else()
+  set(B3GPU_FILES "${B3_GPU_DIR}/libb3gpu.so")
+endif()
+foreach(f IN LISTS B3GPU_FILES)
+  if(NOT EXISTS "${f}")
+    message(FATAL_ERROR "b3gpu not found: ${f}\nBuild it (python tools/build_eden.py) or set B3_GPU_DIR to a b3gpu package.")
+  endif()
+endforeach()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${B3_GPU_DIR}/b3gpu.txt")
+set(B3GPU_THEIRS "")
+if(EXISTS "${B3_GPU_DIR}/b3gpu.txt")
+  file(STRINGS "${B3_GPU_DIR}/b3gpu.txt" B3GPU_THEIRS REGEX "^interface ")
+  string(REGEX REPLACE "^interface " "" B3GPU_THEIRS "${B3GPU_THEIRS}")
+endif()
+if(NOT B3GPU_THEIRS STREQUAL B3GPU_ID)
+  message(FATAL_ERROR "b3gpu in ${B3_GPU_DIR} was built for interface '${B3GPU_THEIRS}', this runtime has '${B3GPU_ID}' "
+                      "(runtime/src/gpu/b3gpu.h changed). Rebuild it: python tools/build_eden.py")
+endif()
+message(STATUS "b3gpu: ${B3_GPU_DIR} (interface ${B3GPU_ID})")
 add_library(b3gpu SHARED IMPORTED)
 if(WIN32)
-  set_target_properties(b3gpu PROPERTIES IMPORTED_IMPLIB "${B3_EDEN_BUILD}/b3gpu.lib" IMPORTED_LOCATION "${B3_EDEN_BUILD}/b3gpu.dll")
+  set_target_properties(b3gpu PROPERTIES IMPORTED_IMPLIB "${B3_GPU_DIR}/b3gpu.lib" IMPORTED_LOCATION "${B3_GPU_DIR}/b3gpu.dll")
   # b3gpu.dll and the DLLs it needs (FFmpeg, when built with it), globbed at build time
   file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/copy_gpu_dlls.cmake"
-       "file(GLOB dlls \"${B3_EDEN_BUILD}/*.dll\")\nfile(COPY \${dlls} DESTINATION \"${CMAKE_CURRENT_BINARY_DIR}\")\n")
+       "file(GLOB dlls \"${B3_GPU_DIR}/*.dll\")\nfile(COPY \${dlls} DESTINATION \"${CMAKE_CURRENT_BINARY_DIR}\")\n")
   add_custom_target(b3gpu_copy ALL COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_BINARY_DIR}/copy_gpu_dlls.cmake")
 else()
-  set_target_properties(b3gpu PROPERTIES IMPORTED_LOCATION "${B3_EDEN_BUILD}/libb3gpu.so")
+  set_target_properties(b3gpu PROPERTIES IMPORTED_LOCATION "${B3_GPU_DIR}/libb3gpu.so")
 endif()
 target_link_libraries(b3port PRIVATE b3gpu SDL3::SDL3-static b3setup_core)  # b3setup_core: RomFS from the game file
 

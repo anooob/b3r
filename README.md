@@ -209,21 +209,19 @@ Status: with the null renderer the game boots, runs its title scene, reacts to t
 
 ## Phase 5: graphics (in progress)
 
-Graphics come from Eden's GPU emulation (`video_core`, `shader_recompiler`, plus ported `nvdrv` and `nvnflinger` services). The plan is in [docs/phase5-plan.md](docs/phase5-plan.md). Eden's source is cloned into `third_party/eden` (git-ignored):
+Graphics come from Eden's GPU emulation (`video_core`, `shader_recompiler`, plus ported `nvdrv` and `nvnflinger` services). The plan is in [docs/phase5-plan.md](docs/phase5-plan.md).
 
 ```powershell
-git clone https://git.eden-emu.dev/eden-emu/eden.git third_party/eden
-```
-```powershell
-git -C third_party/eden checkout 33bd5c78d6f4d97e7c7d6167096e798b82da2c54
+python tools/build_eden.py --package work/b3gpu-package
 ```
 
-That commit (2 December 2026) is the Eden version the port is tested with, also recorded as `EDEN_COMMIT` in `tools/build_eden.py`. `build_eden.py` stops if `third_party/eden` is at another version; `B3_EDEN_ANY=1` builds it anyway, at your own risk, since some Eden files are patched at build time.
-```powershell
-python tools/build_eden.py
-```
+`build_eden.py` fetches Eden's source into `third_party/eden` (git-ignored) at commit `33bd5c78d6f4d97e7c7d6167096e798b82da2c54` (2 December 2026), the version the port is tested with (`EDEN_COMMIT` in the script); only that commit is downloaded. An existing checkout at another version stops the build; `B3_EDEN_ANY=1` builds it anyway, at your own risk, since some Eden files are patched at build time.
 
-`build_eden.py` builds glslang from source, then Eden's `common`, `shader_recompiler` and `video_core` with clang-cl, and links them with its `nvdrv` and `nvnflinger` services into `b3gpu.dll` (`runtime/eden/CMakeLists.txt`, output in `work/eden-build`). The runtime uses it through [runtime/src/gpu/b3gpu.h](runtime/src/gpu/b3gpu.h).
+**b3gpu package.** `--package DIR` copies `b3gpu.dll`, `b3gpu.lib` and the DLLs it needs into DIR with `b3gpu.txt`: the interface ID, Eden's commit, whether FFmpeg is in, and SHA-256 of each file. A release ships this package, and `b3port` can be built against it without Eden's source: `python tools/build_port.py --gpu DIR` (CMake: `-DB3_GPU_DIR=DIR`; the default is `work/eden-build`).
+
+**Interface ID.** The interface between `b3port` and `b3gpu.dll` is the C header [runtime/src/gpu/b3gpu.h](runtime/src/gpu/b3gpu.h). Its hash (`runtime/cmake/b3gpu_interface.cmake`) is built into both. CMake refuses a b3gpu package made for another interface, and `b3port` checks `b3gpu_interface_id()` at start-up and refuses a `b3gpu.dll` from another version, so changing the header means rebuilding b3gpu.
+
+`build_eden.py` also builds glslang from source, then Eden's `common`, `shader_recompiler` and `video_core` with clang-cl, and links them with its `nvdrv` and `nvnflinger` services into `b3gpu.dll` (`runtime/eden/CMakeLists.txt`, output in `work/eden-build`). The runtime uses it through [runtime/src/gpu/b3gpu.h](runtime/src/gpu/b3gpu.h).
 - **Fetched from source:** Boost, lz4, zstd, xbyak, zbic, sirit, SPIRV-Headers, Vulkan-Headers, Vulkan-Utility-Libraries, VulkanMemoryAllocator, and FFmpeg headers (only when no FFmpeg package is present).
 - **Video decoding (optional):** cutscenes are VP9, decoded on the CPU with Eden's FFmpeg decoder. Unpack an FFmpeg 8.x shared build with `include/`, `lib/` and `bin/`, for example `ffmpeg-n8.1.4-win64-lgpl-shared-8.1.zip` from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases), to `work/ffmpeg/sdk` (or set `B3_FFMPEG_DIR`), then run `build_eden.py`. It needs avcodec, avutil and swresample, plus the libswscale headers; the DLLs are copied next to `b3port.exe`. Without it the decoder is a stub and cutscenes stay black.
 - **Video decoding on Linux:** set `B3_FFMPEG_DIR` to a prefix with FFmpeg 8.x headers and libraries; untested.

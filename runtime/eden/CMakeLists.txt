@@ -336,6 +336,24 @@ add_library(b3gpu SHARED glue/host.cpp glue/services.cpp glue/window.cpp glue/vm
 target_compile_definitions(b3gpu PRIVATE B3GPU_BUILD)
 target_include_directories(b3gpu BEFORE PRIVATE shim glue "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 target_link_libraries(b3gpu PRIVATE video_core shader_recompiler common)
+
+# Interface ID (runtime/cmake/b3gpu_interface.cmake) and Eden's commit, compiled into b3gpu and
+# written to b3gpu.txt, which b3port's CMake checks and build_eden.py --package ships.
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/b3gpu_interface.cmake)
+b3gpu_interface_id(B3GPU_ID "${CMAKE_CURRENT_BINARY_DIR}/b3gpu_interface.h")
+find_package(Git QUIET)
+set(B3_EDEN_COMMIT "unknown")
+if (GIT_FOUND)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${EDEN_ROOT}" rev-parse HEAD
+                    OUTPUT_VARIABLE B3_EDEN_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if (EXISTS "${EDEN_ROOT}/.git/HEAD")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${EDEN_ROOT}/.git/HEAD")
+    endif()
+endif()
+target_compile_definitions(b3gpu PRIVATE B3_EDEN_COMMIT="${B3_EDEN_COMMIT}")
+target_include_directories(b3gpu PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/b3gpu.txt"  # rewritten only when it changes
+     CONTENT "interface ${B3GPU_ID}\neden ${B3_EDEN_COMMIT}\nffmpeg ${B3_FFMPEG}\n")
 if (MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     # 128-bit division helpers, which the MSVC runtime does not have
     execute_process(COMMAND ${CMAKE_CXX_COMPILER} /clang:--print-resource-dir OUTPUT_VARIABLE B3_CLANG_RES OUTPUT_STRIP_TRAILING_WHITESPACE)

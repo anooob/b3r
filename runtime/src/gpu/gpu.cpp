@@ -3,17 +3,31 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 
 #include "../memory.hpp"
+#include "b3gpu_interface.h"  // B3GPU_INTERFACE_ID (written by runtime/CMakeLists.txt)
 #include "../platform.hpp"
 #include "../runtime.hpp"
 
 namespace rt {
 
+// b3gpu.dll must be built for this runtime's b3gpu.h (runtime/cmake/b3gpu_interface.cmake).
+static void check_gpu_library() {
+    const char* theirs = b3gpu_interface_id();
+    if (std::strcmp(theirs, B3GPU_INTERFACE_ID) != 0)
+        fatal(current_cpu(),
+              "b3gpu.dll was built for another version of the port (interface %s, this b3port needs %s). Use the b3gpu.dll "
+              "that came with this b3port, or rebuild it: python tools/build_eden.py",
+              theirs, B3GPU_INTERFACE_ID);
+    log("[gpu] b3gpu interface %s, Eden %.12s", theirs, b3gpu_eden_commit());
+}
+
 void gpu_start() {
     static std::once_flag once;
     std::call_once(once, [] {
+        check_gpu_library();
         static B3GpuHost h{};
         h.guest_base = memory().base();
         h.phys_base = memory().phys_base();

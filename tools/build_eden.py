@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 """Build Eden's GPU emulation into b3gpu (runtime/eden).
 
-1. Check that third_party/eden is at EDEN_COMMIT, the version the port is tested with.
+1. Fetch Eden at EDEN_COMMIT, the version the port is tested with, into third_party/eden (only
+   that commit, shallow), or check that an existing checkout is at it.
 2. Build glslangValidator from Khronos' source (Eden compiles its host shaders with it).
 3. Configure runtime/eden with clang-cl + Ninja and build the b3gpu target (Eden's common,
    shader_recompiler and video_core, its nvdrv and nvnflinger services, and our glue).
+4. With --package DIR: copy b3gpu and the DLLs it needs into DIR with b3gpu.txt (interface ID,
+   Eden commit, file hashes). b3port is built against such a package (B3_GPU_DIR) and ships it,
+   so neither users nor runtime builds need Eden's source.
 
-Output: work/eden-build (git-ignored).
+Output: work/eden-build (git-ignored), or --build DIR.
 """
+import argparse
+import hashlib
 import os
 import shutil
 import subprocess
@@ -41,12 +47,23 @@ def run(args, **kw):
         sys.exit(f"failed: {args[0]} ({r.returncode})")
 
 
+def fetch_eden(git, eden):
+    """Shallow fetch of just EDEN_COMMIT into an empty third_party/eden."""
+    print(f"Fetching Eden {EDEN_COMMIT[:12]} into {eden}", flush=True)
+    os.makedirs(eden, exist_ok=True)
+    run([git, "-C", eden, "init", "-q"])
+    if subprocess.run([git, "-C", eden, "remote", "get-url", "origin"], capture_output=True).returncode:
+        run([git, "-C", eden, "remote", "add", "origin", EDEN_URL])
+    run([git, "-C", eden, "fetch", "--depth", "1", "origin", EDEN_COMMIT])
+    run([git, "-C", eden, "checkout", "-q", "--detach", "FETCH_HEAD"])
+
+
 def check_eden(git):
     eden = os.path.join(ROOT, "third_party", "eden")
     if not os.path.isdir(os.path.join(eden, "src", "video_core")):
-        sys.exit("Eden's source is missing. From the repository root:\n"
-                 f"  git clone {EDEN_URL} third_party/eden\n"
-                 f"  git -C third_party/eden checkout {EDEN_COMMIT}")
+        if os.path.isdir(eden) and os.listdir(eden) and not os.path.isdir(os.path.join(eden, ".git")):
+            sys.exit(f"{eden} exists but is not an Eden checkout; move it away and run this again")
+        fetch_eden(git, eden)
     r = subprocess.run([git, "-C", eden, "rev-parse", "HEAD"], capture_output=True, text=True)
     head = r.stdout.strip()
     if head == EDEN_COMMIT:
@@ -61,7 +78,41 @@ def check_eden(git):
              "or set B3_EDEN_ANY=1 to build this version anyway.")
 
 
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def package(bld, out):
+    """b3gpu package: what b3port links against and ships, plus b3gpu.txt."""
+    names = ["b3gpu.dll", "b3gpu.lib"] if os.name == "nt" else ["libb3gpu.so"]
+    names += sorted(n for n in os.listdir(bld) if n.endswith(".dll") and n not in names)
+    for n in names:
+        if not os.path.isfile(os.path.join(bld, n)):
+            sys.exit(f"{n} is missing in {bld}")
+    os.makedirs(out, exist_ok=True)
+    for n in os.listdir(out):  # an old package's files would be shipped too
+        if n.endswith((".dll", ".lib", ".so", ".txt")):
+            os.remove(os.path.join(out, n))
+    for n in names:
+        shutil.copy2(os.path.join(bld, n), os.path.join(out, n))
+    with open(os.path.join(bld, "b3gpu.txt"), encoding="utf-8") as f:
+        info = f.read()
+    info += "".join(f"file {n} {sha256(os.path.join(out, n))}\n" for n in names)
+    with open(os.path.join(out, "b3gpu.txt"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(info)
+    total = sum(os.path.getsize(os.path.join(out, n)) for n in names)
+    print(f"b3gpu package in {out}: {len(names)} files, {total / 1048576:.1f} MiB")
+
+
 def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--build", default=os.path.join(WORK, "eden-build"), help="build directory (default work/eden-build)")
+    ap.add_argument("--package", metavar="DIR", help="also write a b3gpu package to DIR")
+    a = ap.parse_args()
     llvm = [r"C:\Program Files\LLVM\bin"]
     cmake = find("cmake", [r"C:\Program Files\CMake\bin"])
     git = find("git", [r"C:\Program Files\Git\cmd"])
@@ -101,11 +152,13 @@ def main():
             run(["cmd", "/c", "mklink", "/J", link, target])
         else:
             os.symlink(target, link)
-    bld = os.path.join(WORK, "eden-build")
+    bld = os.path.abspath(a.build)
     if not os.path.isfile(os.path.join(bld, "build.ninja")):  # (re)configure until it succeeds once
         run([cmake, "-S", os.path.join(ROOT, "runtime", "eden"), "-B", bld] + gen + [f"-DGLSLANGVALIDATOR={fwd(tool)}"], env=env)
     run([cmake, "--build", bld, "--target", "b3gpu"], env=env)
     print(f"\nbuilt Eden libraries in {bld}")
+    if a.package:
+        package(bld, os.path.abspath(a.package))
 
 
 if __name__ == "__main__":
