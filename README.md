@@ -234,6 +234,11 @@ python tools/build_eden.py --package work/b3gpu-package
 
 GPL-3.0 (see [LICENSE](LICENSE)). The project includes code derived from [Eden](https://git.eden-emu.dev/eden-emu/eden), itself a fork of yuzu. Ported files keep their original copyright and SPDX headers.
 
+**In a binary release** (`tools/release_legal.py`, run after `build_eden.py` and the runtime build, which fetch the sources it reads):
+- `release_legal.py notices --out <release dir> [--llvm]` writes `LICENSE.txt`, `THIRD_PARTY_NOTICES.md` (every component: version, license, which binaries, upstream), `SOURCE.md` and `licenses/<component>/` with each component's license files as its authors ship them. Components: this port, Eden and the externals compiled from it (bc_decoder MPL-2.0, stb MIT, LLVM demangler, FidelityFX FSR), Boost, LZ4, Zstandard, Xbyak, sirit, SPIR-V Headers, Vulkan-Headers, Vulkan-Utility-Libraries, Vulkan Memory Allocator, FFmpeg (LGPL), SDL, Dear ImGui, compiler-rt, and LLVM when the release bundles clang and lld (`--llvm`).
+- `release_legal.py source --out <dir>` writes the corresponding source: this repository at HEAD (it refuses uncommitted changes, so the archive matches the binaries), Eden at `EDEN_COMMIT`, and every library compiled into a shipped binary at exactly the version built, with `SOURCES.txt` (SHA-256, license, upstream). About 150 MiB, most of it Boost's upstream tarball. Publish the archives with the release (GPL-3.0 section 6).
+- Two licenses worth knowing: sirit's source files carry BSD-3-Clause headers while its repository also ships GPL-3.0 and AGPL-3.0 texts (all compatible here, and its source is published); zbic (GPL-2.0) is fetched because Eden's `common` library declares it, but nothing in b3gpu calls it, so it is not in any binary.
+
 ## Roadmap
 
 1. Extraction and verification (done)
