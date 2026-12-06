@@ -95,7 +95,15 @@ Known limitations:
   - Virtual/GOT tail calls become a dispatch.
   - Jumps to a loaded or passed-in address go through a small `switch` over the addresses the function computes itself (no data pointer points into a function body).
   - Only jumps whose target may be computed by arithmetic fall back to a `switch` over every instruction: 26 functions in `main`, 10 in `sdk`. That's correct but slow to compile.
-- Generated files are cut at content-defined boundaries, named after their first function, and declare only the functions they call. Adding or removing a function therefore recompiles one or two files. A clean build of the game library takes about 3 minutes on 16 cores, a rebuild with nothing changed under a second (`tools/build_port.py --opt 1` compiles the game code at `-O1`, about a third faster; its run-time effect is not measured yet).
+- Generated files are cut at content-defined boundaries, named after their first function, and declare only the functions they call. Adding or removing a function therefore recompiles one or two files. A clean build of the game library takes about 3.5 minutes on 8 cores, a rebuild with nothing changed under a second.
+- **`-O2` is the default, and stays so** (`--opt N` in `build_port.py` and `b3setup install`). Measured 2026-12-06 on a Ryzen 7 7700X (8 cores, 16 threads), clean builds of the same generated code, and 6 cores simulated by pinning the build to 12 threads:
+
+  | | 8 cores | 6 cores | `b3game.dll` | game CPU time |
+  |---|---|---|---|---|
+  | `-O2` | 210 s | 255 s | 134 MiB | 35.5 s, 39.3 s |
+  | `-O1` | 194 s | 246 s | 138 MiB | 52.3 s, 52.3 s |
+
+  `-O1` saves only 4-8% of the build, once per install, and costs about 40% more CPU every time the game runs (game CPU time: b3port with the null renderer and no input, booting to the title and attract sequence, measured over the same 90 s window in alternating runs; both produced the same frames, so the CPU did the same work). The game's busiest thread needed 26-27 s at `-O1` against 17-18 s at `-O2`, so on a slower CPU `-O1` is the one that would drop frames first.
 - `RET` is assumed to return to the C caller.
 
 ## Phase 4: runtime

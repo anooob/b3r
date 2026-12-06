@@ -38,8 +38,8 @@ def main():
     ap.add_argument("--out", default=os.path.join(ROOT, "work", "port"))
     ap.add_argument("--skip-gen", action="store_true", help="reuse generated code, only rebuild")
     ap.add_argument("--opt", choices=["0", "1", "2", "3"], default="2",
-                    help="optimisation level of the recompiled game code (1 builds about a third faster; "
-                         "run-time effect not measured)")
+                    help="optimisation level of the recompiled game code (1 builds only 4-8%% faster and "
+                         "the game then needs about 40%% more CPU; see README)")
     ap.add_argument("--gpu", metavar="DIR", help="b3gpu: a package (build_eden.py --package) or Eden build directory; "
                     "default work/eden-build, or what the build is already configured with")
     ap.add_argument("--check-calls", action="store_true",
