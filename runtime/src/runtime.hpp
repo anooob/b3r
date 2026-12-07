@@ -25,6 +25,10 @@ void init_dispatch();
 constexpr uint64_t kUserIdLo = 0x0123456789ABCDEFull, kUserIdHi = 0x0FEDCBA987654321ull;
 
 b3_fn lookup(uint64_t addr);
+// Makes calls through the function table (indirect calls, rt_dispatch) to addr go to fn instead.
+void replace_function(uint64_t addr, b3_fn fn);
+// The guest's system tick (19.2 MHz), as GetSystemTick and CNTPCT_EL0 read it.
+uint64_t system_tick();
 std::string describe(uint64_t addr);  // "main+0x1234"
 
 void install_crash_handler();

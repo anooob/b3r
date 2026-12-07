@@ -3,7 +3,9 @@
 // Eden's core/hle/service/vi/container.cpp (SPDX-FileCopyrightText: yuzu Emulator Project,
 // Eden Emulator Project).
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -13,7 +15,9 @@
 #include "core/hle/service/nvdrv/nvdrv.h"
 #include "core/hle/service/nvdrv/nvdrv_interface.h"
 #include "core/hle/service/nvnflinger/display.h"
+#include "core/hle/service/nvnflinger/graphic_buffer_producer.h"
 #include "core/hle/service/nvnflinger/hos_binder_driver_server.h"
+#include "core/hle/service/nvnflinger/parcel.h"
 #include "core/hle/service/nvnflinger/surface_flinger.h"
 #include "glue.h"
 
@@ -39,22 +43,64 @@ std::map<u64, LayerInfo> g_layers;
 u64 g_next_layer = 1;
 std::vector<void*> g_vsync_events;
 
+// The swap interval of the last frame the game queued: how many 60 Hz vsyncs it is shown for.
+std::atomic<int> g_swap_interval{1};
+// A frame was queued (wakes the compositor when there is no frame-rate limit).
+std::mutex g_queue_lock;
+std::condition_variable g_queue_cv;
+bool g_queued = false;
+
+// Composes the display and signals the vsync events. The game shows a frame for its swap interval
+// in compositions, and it may only queue more frames when a composition takes one, so the
+// compositions set the frame rate:
+//   - frames at swap interval 1 (the game's 60 fps mode, in which its speed follows the clock) are
+//     composed at the frame-rate limit, or as soon as they are queued when there is none;
+//   - at a longer swap interval (its 30 and 15 fps modes, some of which step the game a fixed
+//     amount each frame) compositions stay at 60 Hz, so each frame is shown as long as on a Switch.
+// The vsync events stay at 60 Hz, as on the Switch.
 void VsyncThread() {
     using namespace std::chrono;
-    auto next = steady_clock::now();
+    const int limit = b3::g_host.frame_rate_limit;
+    const nanoseconds vsync_period{1'000'000'000 / 60};
+    auto next_vsync = steady_clock::now() + vsync_period, next_compose = next_vsync;
     for (;;) {
-        next += nanoseconds(1'000'000'000 / 60);
-        const auto now = steady_clock::now();
-        if (next < now - milliseconds(100)) {
-            next = now; // fell far behind (debugger, loading): do not try to catch up
+        const bool fast = g_swap_interval.load(std::memory_order::relaxed) <= 1;
+        const nanoseconds period = !fast ? vsync_period : limit > 0 ? nanoseconds(1'000'000'000 / limit) : nanoseconds(0);
+        if (period > nanoseconds(0)) {
+            std::this_thread::sleep_until((std::min)(next_compose, next_vsync));
+        } else {
+            std::unique_lock lk{g_queue_lock};
+            g_queue_cv.wait_until(lk, next_vsync, [] { return g_queued; });
         }
-        std::this_thread::sleep_until(next);
-        std::scoped_lock lk{g_vi_lock};
-        s32 swap_interval = 1;
-        f32 speed = 1.0f;
-        g_flinger->ComposeDisplay(&swap_interval, &speed, kDisplay);
-        for (void* e : g_vsync_events) {
-            b3::g_host.event_signal(e);
+        auto now = steady_clock::now();
+        bool compose = false;
+        if (period == nanoseconds(0)) {
+            std::scoped_lock lk{g_queue_lock};
+            compose = g_queued || now >= next_vsync;
+            g_queued = false;
+        } else if (now >= next_compose) {
+            compose = true;
+            next_compose += period;
+            if (next_compose < now - milliseconds(100)) {
+                next_compose = now; // fell far behind (debugger, loading): do not try to catch up
+            }
+        }
+        if (compose) {
+            std::scoped_lock lk{g_vi_lock};
+            s32 swap_interval = 1;
+            f32 speed = 1.0f;
+            g_flinger->ComposeDisplay(&swap_interval, &speed, kDisplay);
+        }
+        now = steady_clock::now();
+        if (now >= next_vsync) {
+            next_vsync += vsync_period;
+            if (next_vsync < now - milliseconds(100)) {
+                next_vsync = now;
+            }
+            std::scoped_lock lk{g_vi_lock};
+            for (void* e : g_vsync_events) {
+                b3::g_host.event_signal(e);
+            }
         }
     }
 }
@@ -195,6 +241,18 @@ void b3gpu_binder_transact(int32_t id, uint32_t code, const uint8_t* in, size_t 
                            uint32_t flags) {
     if (const auto binder = g_binders->TryGetBinder(id)) {
         binder->Transact(code, {in, in_size}, {out, out_size}, flags);
+    }
+    if (code == 7) { // QueueBuffer: note the frame's swap interval (see VsyncThread)
+        android::InputParcel parcel{std::span<const u8>(in, in_size)};
+        parcel.Read<s32>(); // slot
+        const android::QueueBufferInput input{parcel};
+        const s32 interval = input.swap_interval;
+        g_swap_interval.store(interval >= 1 && interval <= 4 ? interval : 1, std::memory_order::relaxed);
+        {
+            std::scoped_lock lk{g_queue_lock};
+            g_queued = true;
+        }
+        g_queue_cv.notify_one();
     }
 }
 

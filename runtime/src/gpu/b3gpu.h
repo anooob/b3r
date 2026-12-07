@@ -62,6 +62,9 @@ typedef struct {
     int anti_aliasing;       // B3GPU_AA_*
     int scaling_filter;      // B3GPU_FILTER_*
     int async_shaders;       // 1: skip draws whose pipeline is still compiling instead of waiting
+    // Frames a second at which frames at swap interval 1 are composed; 0 = as soon as they are
+    // queued. Longer swap intervals and the vsync event stay at 60 Hz.
+    int frame_rate_limit;
 } B3GpuHost;
 
 // The interface ID b3gpu was built with: a hash of this header (runtime/cmake/b3gpu_interface.cmake).

@@ -3,11 +3,13 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <format>
 #include <mutex>
 #include <vector>
 
 #include "fiber.hpp"
+#include "frame_timing.hpp"
 #include "kernel.hpp"
 #include "memory.hpp"
 #include "b3_build_id.h"
@@ -164,11 +166,18 @@ void init_dispatch() {
             log("[rt] fiber switch function at %s replaced", describe(addr).c_str());
         }
     log("[rt] %zu recompiled functions in %d modules", g_fns.size(), b3_module_count);
+    for (int i = 0; i < b3_module_count; i++)
+        if (!std::strcmp(b3_modules[i].name, "main")) install_frame_timing(b3_modules[i].base, config().settings.frame_rate_limit);
 }
 
 b3_fn lookup(uint64_t addr) {
     auto it = std::lower_bound(g_fns.begin(), g_fns.end(), addr, [](auto& e, uint64_t a) { return e.first < a; });
     return (it != g_fns.end() && it->first == addr) ? it->second : nullptr;
+}
+
+void replace_function(uint64_t addr, b3_fn fn) {
+    auto it = std::lower_bound(g_fns.begin(), g_fns.end(), addr, [](auto& e, uint64_t a) { return e.first < a; });
+    if (it != g_fns.end() && it->first == addr) it->second = fn;
 }
 
 #ifdef _WIN32

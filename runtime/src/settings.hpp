@@ -27,6 +27,8 @@ inline constexpr ScalingFilter kScalingFilters[] = {ScalingFilter::Area,    Scal
 inline constexpr float kResolutionScales[] = {0.5f, 0.75f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f};
 // Docked Switch output; the game renders at or below this, then Eden scales its render targets.
 inline constexpr int kNativeWidth = 1920, kNativeHeight = 1080;
+// Frame-rate limits worth offering; 0 = no limit. The game's speed does not depend on it.
+inline constexpr int kFrameRateLimits[] = {30, 60, 120, 144, 165, 240, 0};
 
 struct Settings {
     DisplayMode display_mode = DisplayMode::Windowed;
@@ -40,7 +42,13 @@ struct Settings {
     // A draw whose shader pipeline is still being compiled is skipped instead of waited for: no
     // stutter (or audio drift) the first time an effect appears, which may then be missing briefly.
     bool async_shaders = true;
+    // Most frames a second the game may show (0 = no limit). The monitor's refresh rate still limits
+    // it, as presentation waits for vertical sync. 60 is the Switch's. Game speed is the same at any
+    // frame rate; screens the game itself runs at 30 or 15 fps stay at that.
+    int frame_rate_limit = 60;
 };
+
+inline std::string frame_rate_limit_name(int limit) { return limit <= 0 ? "unlimited" : std::to_string(limit); }
 
 inline const char* display_mode_name(DisplayMode m) {
     switch (m) {
@@ -116,6 +124,12 @@ inline bool load_settings(const std::filesystem::path& path, Settings& s) {
         } else if (key == "async_shaders") {
             if (value == "on" || value == "true" || value == "1") s.async_shaders = true;
             else if (value == "off" || value == "false" || value == "0") s.async_shaders = false;
+        } else if (key == "frame_rate_limit") {
+            int v = -1;
+            if (value == "unlimited") v = 0;
+            else num(v, 0, 1000);
+            for (int l : kFrameRateLimits)
+                if (v == l) s.frame_rate_limit = l;
         } else if (key == "resolution_scale") {
             float v = 0;
             real(v, 0, 100);
@@ -149,11 +163,13 @@ inline bool save_settings(const std::filesystem::path& path, const Settings& s) 
                  "scaling_filter = %s\n"
                  "# on: never wait for a shader that is still compiling (no stutter; an effect seen for the\n"
                  "# first time may be missing for a moment); off: wait for it\n"
-                 "async_shaders = %s\n",
+                 "async_shaders = %s\n"
+                 "# most frames a second: 30, 60, 120, 144, 165, 240 or unlimited; game speed is the same at any\n"
+                 "frame_rate_limit = %s\n",
                  display_mode_name(s.display_mode), s.window_width, s.window_height, s.fullscreen_width,
                  s.fullscreen_height, s.fullscreen_refresh, s.display, s.resolution_scale,
                  anti_aliasing_name(s.anti_aliasing), scaling_filter_name(s.scaling_filter),
-                 s.async_shaders ? "on" : "off");
+                 s.async_shaders ? "on" : "off", frame_rate_limit_name(s.frame_rate_limit).c_str());
     std::ofstream f(path, std::ios::trunc);  // path overload: non-ASCII folders work on Windows too
     f << text;
     f.close();

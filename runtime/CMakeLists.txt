@@ -34,6 +34,7 @@ add_executable(b3port
   src/services/audout.cpp
   src/services/acc.cpp
   src/fiber.cpp
+  src/frame_timing.cpp
   src/input.cpp
   src/platform.cpp
   src/profile.cpp

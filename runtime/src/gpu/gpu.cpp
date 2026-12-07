@@ -60,6 +60,7 @@ void gpu_start() {
         h.anti_aliasing = int(config().settings.anti_aliasing);  // same order as B3GPU_AA_*
         h.scaling_filter = int(config().settings.scaling_filter);  // same order as B3GPU_FILTER_*
         h.async_shaders = config().settings.async_shaders ? 1 : 0;
+        h.frame_rate_limit = config().settings.frame_rate_limit;
         memory().set_write_handler([](uint64_t page) { b3gpu_guest_write(page); });
         if (!b3gpu_init(&h)) fatal(current_cpu(), "GPU start-up failed");
         platform_gpu_ready();

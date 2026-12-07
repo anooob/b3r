@@ -23,7 +23,7 @@ Later starts go straight to the settings. **Keep the game file and `prod.keys` w
 
 ## Settings and controls
 
-The launcher sets the display mode (window, borderless or fullscreen), the monitor, the render resolution (0.5x to 4x), anti-aliasing, the scaling filter and asynchronous shaders (on: no stutter when something is drawn for the first time, but it may be missing for a moment). **Save** keeps them; **Play** uses them. In the game, **F11** or **Alt+Enter** switches between a window and fullscreen.
+The launcher sets the display mode (window, borderless or fullscreen), the monitor, the render resolution (0.5x to 4x), anti-aliasing, the scaling filter, asynchronous shaders (on: no stutter when something is drawn for the first time, but it may be missing for a moment) and the frame rate limit (60 fps like the Switch, up to 240 or unlimited; your monitor's refresh rate also limits it). The game runs at the same speed at any frame rate, and keeps its speed when the frame rate drops, down to 15 fps. **Save** keeps them; **Play** uses them. In the game, **F11** or **Alt+Enter** switches between a window and fullscreen.
 
 **Controllers:** Xbox, PlayStation, Switch Pro and most other gamepads, over USB or Bluetooth. Buttons go by position, not by label: the bottom button (Xbox A, PlayStation Cross) is the Switch's B.
 

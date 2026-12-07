@@ -132,6 +132,8 @@ void spawn_host_thread(KThread* t) {
 
 }  // namespace
 
+uint64_t system_tick() { return ticks(); }
+
 Kernel& kernel() {
     static Kernel k;
     return k;

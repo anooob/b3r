@@ -840,6 +840,16 @@ bool draw(State& st) {
          "or object may be missing for a moment instead. Compiled shaders are kept, so this only matters "
          "the first time. Off: wait for every shader.");
 
+    row("Frame rate limit");
+    const auto fps_text = [](int l) { return l <= 0 ? std::string("Unlimited") : std::to_string(l) + " fps"; };
+    combo("##fps", fps_text(s.frame_rate_limit), int(std::size(b3::kFrameRateLimits)),
+          [&](int i) { return fps_text(b3::kFrameRateLimits[i]); },
+          [&](int i) { return b3::kFrameRateLimits[i] == s.frame_rate_limit; },
+          [&](int i) { s.frame_rate_limit = b3::kFrameRateLimits[i]; });
+    help("The most frames a second the game shows; your monitor's refresh rate also limits it. The game "
+         "runs at the same speed at any frame rate, also when the frame rate drops (down to 15 fps). "
+         "60 fps is the Switch's. Movies and screens the game itself runs at 30 fps stay at 30.");
+
     ImGui::EndChild();
 
     // Bottom bar: status, then the buttons.
