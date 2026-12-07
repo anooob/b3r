@@ -1,7 +1,10 @@
 // nvdrv - NVIDIA driver interface (device files + ioctls). The devices themselves are Eden's,
 // in the GPU library (gpu/b3gpu.h); this file does the IPC part.
+#include <cstdio>
+
 #include "../gpu/gpu.hpp"
 #include "../ipc.hpp"
+#include "../profile.hpp"
 #include "../runtime.hpp"
 
 namespace rt {
@@ -58,6 +61,11 @@ private:
         uint32_t cmd = c.pop<uint32_t>(), r = 0;
         auto in = c.read_in(0), in2 = kind == 2 ? c.read_in(1) : std::vector<uint8_t>{};
         std::vector<uint8_t> out(c.out_buf(0).size), out2(kind == 3 ? c.out_buf(1).size : 0);
+        if (prof::g_on) {  // which device and command, for the slow-frame log
+            char what[48];
+            std::snprintf(what, sizeof what, "Ioctl fd %d cmd 0x%08x", fd, cmd);
+            prof::hold_begin("nvdrv", what);
+        }
         kernel().unlocked([&] {  // submissions and syncpoint waits may block
             r = b3gpu_nv_ioctl(kind, fd, cmd, in.data(), in.size(), in2.data(), in2.size(), out.data(), out.size(),
                                out2.data(), out2.size());

@@ -35,13 +35,17 @@ static const B3Module* b3_modules = nullptr;
 static int b3_module_count = 0;
 
 void log(const char* fmt, ...) {
-    std::lock_guard g(g_log_mtx);
-    va_list ap;
-    va_start(ap, fmt);
-    std::vfprintf(stderr, fmt, ap);
-    va_end(ap);
-    std::fputc('\n', stderr);
-    std::fflush(stderr);
+    const uint64_t t0 = prof::g_on ? prof::now_ns() : 0;
+    {
+        std::lock_guard g(g_log_mtx);
+        va_list ap;
+        va_start(ap, fmt);
+        std::vfprintf(stderr, fmt, ap);
+        va_end(ap);
+        std::fputc('\n', stderr);
+        std::fflush(stderr);
+    }
+    if (prof::g_on) prof::event("log write", fmt, t0, prof::now_ns());
 }
 
 std::string describe(uint64_t addr) {

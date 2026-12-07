@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "profile.hpp"
+
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
@@ -165,6 +167,14 @@ void Memory::collect_lifted(const std::function<void(uint64_t, uint64_t)>& f) {
 
 bool Memory::handle_fault(uint64_t addr, bool write) {
     if (!write || addr >= kPhysWindow) return false;
+    if (!prof::g_on) return handle_write_fault(addr);
+    const uint64_t t0 = prof::now_ns();
+    const bool r = handle_write_fault(addr);
+    prof::fault(t0, prof::now_ns());
+    return r;
+}
+
+bool Memory::handle_write_fault(uint64_t addr) {
     uint64_t page = addr & ~(kPage - 1);
     {
         std::lock_guard g(track_);

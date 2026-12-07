@@ -381,6 +381,126 @@ b3_patch(video_core/shader_environment.cpp "keep the shader cache when its last 
         }
     }]==])
 
+# Pipelines built during play (not from the disk cache) block the GPU thread. Report each one to
+# b3port's slow-frame profiler (B3_PROFILE) with its start and end time.
+b3_patch(video_core/renderer_vulkan/vk_pipeline_cache.cpp "report pipeline build times"
+    1 [==[std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline() {]==]
+      [==[extern "C" unsigned long long b3_prof_now();
+extern "C" void b3_prof_note(const char* what, unsigned long long start_ns, unsigned long long end_ns);
+
+std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline() {]==]
+    1 [==[    auto pipeline{
+        CreateGraphicsPipeline(main_pools, graphics_key, environments.Span(), nullptr, true)};]==]
+      [==[    const auto b3_t0 = b3_prof_now();
+    auto pipeline{
+        CreateGraphicsPipeline(main_pools, graphics_key, environments.Span(), nullptr, true)};
+    b3_prof_note("pipeline graphics", b3_t0, b3_prof_now());]==]
+    1 [==[    auto pipeline{CreateComputePipeline(main_pools, key, env, nullptr, true)};]==]
+      [==[    const auto b3_t0 = b3_prof_now();
+    auto pipeline{CreateComputePipeline(main_pools, key, env, nullptr, true)};
+    b3_prof_note("pipeline compute", b3_t0, b3_prof_now());]==])
+
+# Where GPU-side time goes, for the same profiler: each piece of GPU-thread work, every wait for the
+# GPU to finish, and presentation.
+b3_patch(video_core/gpu_thread.cpp "report GPU thread work"
+    1 [==[namespace VideoCommon::GPUThread {
+]==]
+      [==[namespace VideoCommon::GPUThread {
+extern "C" unsigned long long b3_prof_now();
+extern "C" void b3_prof_note(const char* what, unsigned long long start_ns, unsigned long long end_ns);
+]==]
+    1 [==[            if (auto* submit_list = std::get_if<SubmitListCommand>(&next.data)) {]==]
+      [==[            const auto b3_t0 = b3_prof_now();
+            const char* b3_what = "gpu thread: command list";
+            if (std::holds_alternative<GPUTickCommand>(next.data)) {
+                b3_what = "gpu thread: tick";
+            } else if (std::holds_alternative<FlushRegionCommand>(next.data)) {
+                b3_what = "gpu thread: flush region";
+            }
+            if (auto* submit_list = std::get_if<SubmitListCommand>(&next.data)) {]==]
+    1 [==[            state.signaled_fence.store(next.fence);]==]
+      [==[            b3_prof_note(b3_what, b3_t0, b3_prof_now());
+            state.signaled_fence.store(next.fence);]==])
+b3_patch(video_core/renderer_vulkan/vk_master_semaphore.cpp "report waits for the GPU"
+    1 [==[void MasterSemaphore::Wait(u64 tick) {
+    if (!semaphore) {]==]
+      [==[extern "C" unsigned long long b3_prof_now();
+extern "C" void b3_prof_note(const char* what, unsigned long long start_ns, unsigned long long end_ns);
+void MasterSemaphore::Wait(u64 tick) {
+    const auto b3_t0 = b3_prof_now();
+    struct B3Note {
+        unsigned long long t0;
+        ~B3Note() { b3_prof_note("wait for GPU", t0, b3_prof_now()); }
+    } b3_note{b3_t0};
+    if (!semaphore) {]==])
+b3_patch(video_core/renderer_vulkan/vk_present_manager.cpp "report presentation times"
+    1 [==[Frame* PresentManager::GetRenderFrame() {
+]==]
+      [==[extern "C" unsigned long long b3_prof_now();
+extern "C" void b3_prof_note(const char* what, unsigned long long start_ns, unsigned long long end_ns);
+Frame* PresentManager::GetRenderFrame() {
+    const auto b3_t0 = b3_prof_now();
+    struct B3Note {
+        unsigned long long t0;
+        ~B3Note() { b3_prof_note("wait for a free present frame", t0, b3_prof_now()); }
+    } b3_note{b3_t0};
+]==]
+    2 [==[CopyToSwapchain(frame);]==]
+      [==[{
+            const auto b3_t0 = b3_prof_now();
+            CopyToSwapchain(frame);
+            b3_prof_note("present to the window", b3_t0, b3_prof_now());
+        }]==])
+b3_patch(video_core/renderer_vulkan/vk_scheduler.cpp "report waits for the Vulkan worker"
+    1 [==[void Scheduler::WaitWorker() {
+    DispatchWork();]==]
+      [==[extern "C" unsigned long long b3_prof_now();
+extern "C" void b3_prof_note(const char* what, unsigned long long start_ns, unsigned long long end_ns);
+void Scheduler::WaitWorker() {
+    const auto b3_t0 = b3_prof_now();
+    struct B3Note {
+        unsigned long long t0;
+        ~B3Note() { b3_prof_note("wait for the Vulkan worker", t0, b3_prof_now()); }
+    } b3_note{b3_t0};
+    DispatchWork();]==])
+
+# Pipelines are compiled by worker threads; the Vulkan worker waits at the first draw or dispatch
+# that uses one still compiling (unless asynchronous shaders skip that draw). Report those waits.
+b3_patch(video_core/renderer_vulkan/vk_graphics_pipeline.cpp "report waits for pipeline compiles"
+    1 [==[namespace Vulkan {
+]==]
+      [==[namespace Vulkan {
+extern "C" unsigned long long b3_prof_now();
+extern "C" void b3_prof_note(const char* what, unsigned long long start_ns, unsigned long long end_ns);
+]==]
+    1 [==[        scheduler.Record([this](vk::CommandBuffer) {
+            std::unique_lock lock{build_mutex};
+            build_condvar.wait(lock, [this] { return is_built.load(std::memory_order::relaxed); });
+        });]==]
+      [==[        scheduler.Record([this](vk::CommandBuffer) {
+            const auto b3_t0 = b3_prof_now();
+            std::unique_lock lock{build_mutex};
+            build_condvar.wait(lock, [this] { return is_built.load(std::memory_order::relaxed); });
+            b3_prof_note("wait for a graphics pipeline to compile", b3_t0, b3_prof_now());
+        });]==])
+b3_patch(video_core/renderer_vulkan/vk_compute_pipeline.cpp "report waits for pipeline compiles"
+    1 [==[namespace Vulkan {
+]==]
+      [==[namespace Vulkan {
+extern "C" unsigned long long b3_prof_now();
+extern "C" void b3_prof_note(const char* what, unsigned long long start_ns, unsigned long long end_ns);
+]==]
+    1 [==[        scheduler.Record([this](vk::CommandBuffer) {
+            std::unique_lock lock{build_mutex};
+            build_condvar.wait(lock, [this] { return is_built.load(std::memory_order::relaxed); });
+        });]==]
+      [==[        scheduler.Record([this](vk::CommandBuffer) {
+            const auto b3_t0 = b3_prof_now();
+            std::unique_lock lock{build_mutex};
+            build_condvar.wait(lock, [this] { return is_built.load(std::memory_order::relaxed); });
+            b3_prof_note("wait for a compute pipeline to compile", b3_t0, b3_prof_now());
+        });]==])
+
 # ------------------------------------------------------------------ b3gpu
 # One shared library with the GPU emulation and Eden's nvdrv and nvnflinger services. Those service
 # sources are compiled unmodified; the few other core/ headers they include come from shim/.

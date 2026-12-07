@@ -37,6 +37,9 @@ struct Settings {
     float resolution_scale = 1.0f;  // one of kResolutionScales
     AntiAliasing anti_aliasing = AntiAliasing::None;
     ScalingFilter scaling_filter = ScalingFilter::Area;
+    // A draw whose shader pipeline is still being compiled is skipped instead of waited for: no
+    // stutter (or audio drift) the first time an effect appears, which may then be missing briefly.
+    bool async_shaders = true;
 };
 
 inline const char* display_mode_name(DisplayMode m) {
@@ -110,6 +113,9 @@ inline bool load_settings(const std::filesystem::path& path, Settings& s) {
         } else if (key == "scaling_filter") {
             for (ScalingFilter f : kScalingFilters)
                 if (value == scaling_filter_name(f)) s.scaling_filter = f;
+        } else if (key == "async_shaders") {
+            if (value == "on" || value == "true" || value == "1") s.async_shaders = true;
+            else if (value == "off" || value == "false" || value == "0") s.async_shaders = false;
         } else if (key == "resolution_scale") {
             float v = 0;
             real(v, 0, 100);
@@ -123,7 +129,7 @@ inline bool load_settings(const std::filesystem::path& path, Settings& s) {
 inline bool save_settings(const std::filesystem::path& path, const Settings& s) {
     std::error_code ec;
     std::filesystem::create_directories(path.parent_path(), ec);
-    char text[1024];
+    char text[2048];
     std::snprintf(text, sizeof text,
                  "# b3port settings (written by b3launcher; safe to edit by hand)\n"
                  "# windowed, borderless (fullscreen window at desktop resolution) or fullscreen (exclusive)\n"
@@ -140,10 +146,14 @@ inline bool save_settings(const std::filesystem::path& path, const Settings& s) 
                  "# none, fxaa (cheapest, slightly soft) or smaa (keeps more detail, a little more GPU time)\n"
                  "anti_aliasing = %s\n"
                  "# scaling to the window: area, bilinear, bicubic, lanczos, fsr or nearest\n"
-                 "scaling_filter = %s\n",
+                 "scaling_filter = %s\n"
+                 "# on: never wait for a shader that is still compiling (no stutter; an effect seen for the\n"
+                 "# first time may be missing for a moment); off: wait for it\n"
+                 "async_shaders = %s\n",
                  display_mode_name(s.display_mode), s.window_width, s.window_height, s.fullscreen_width,
                  s.fullscreen_height, s.fullscreen_refresh, s.display, s.resolution_scale,
-                 anti_aliasing_name(s.anti_aliasing), scaling_filter_name(s.scaling_filter));
+                 anti_aliasing_name(s.anti_aliasing), scaling_filter_name(s.scaling_filter),
+                 s.async_shaders ? "on" : "off");
     std::ofstream f(path, std::ios::trunc);  // path overload: non-ASCII folders work on Windows too
     f << text;
     f.close();

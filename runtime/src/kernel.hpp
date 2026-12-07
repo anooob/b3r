@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "b3cpu.h"
+#include "profile.hpp"
 
 namespace rt {
 
@@ -88,17 +89,34 @@ public:
     void signal_locked(KEvent& e) { e.sig = true; wake_sync_waiters(); }
     void clear_locked(KEvent& e) { e.sig = false; }
     template <class F>
-    void locked(F&& f) { std::lock_guard g(k_); f(); }
-    void signal(KEvent& e) { std::lock_guard g(k_); signal_locked(e); }
+    void locked(F&& f) { lock_timed("locked"); std::lock_guard g(k_, std::adopt_lock); f(); }
+    void signal(KEvent& e) { lock_timed("signal"); std::lock_guard g(k_, std::adopt_lock); signal_locked(e); }
     // For GPU threads, which may hold renderer locks that a guest thread inside a system call is
     // waiting for: sets the flag at once and wakes waiters from a helper thread.
     void signal_async(KEvent& e);
     // Runs f without the kernel lock, from inside an IPC handler (for calls that may block).
     template <class F>
     void unlocked(F&& f) {
+        if (!prof::g_on) {
+            k_.unlock();
+            f();
+            k_.lock();
+            return;
+        }
+        prof::hold_pause();
         k_.unlock();
+        const uint64_t t0 = prof::now_ns();
         f();
+        prof::event("call", prof::hold_detail(), t0, prof::now_ns());
+        lock_timed(prof::hold_detail());
+        prof::hold_resume();
+    }
+    // Takes the kernel lock; with B3_PROFILE, notes how long that took.
+    void lock_timed(const char* why) {
+        if (!prof::g_on) return k_.lock();
+        const uint64_t t0 = prof::now_ns();
         k_.lock();
+        prof::lock_wait(why, t0, prof::now_ns());
     }
 
 private:

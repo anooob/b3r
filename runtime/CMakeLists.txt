@@ -36,6 +36,7 @@ add_executable(b3port
   src/fiber.cpp
   src/input.cpp
   src/platform.cpp
+  src/profile.cpp
   src/gpu/gpu.cpp)
 set_target_properties(b3port PROPERTIES ENABLE_EXPORTS ON)
 target_compile_definitions(b3port PRIVATE B3_RUNTIME)

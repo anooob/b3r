@@ -75,6 +75,7 @@ public:
     bool handle_fault(uint64_t addr, bool write);
 
 private:
+    bool handle_write_fault(uint64_t addr);
     enum PageFlag : uint8_t { kTouched = 1, kMapped = 2, kCached = 4, kLifted = 8 };
     bool commit(uint64_t addr, uint64_t size);
     void decommit(uint64_t addr, uint64_t size);

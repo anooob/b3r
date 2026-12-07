@@ -150,6 +150,7 @@ work/port/build/b3launcher
 - **Render resolution:** 0.5x to 4x of the game's own resolution (1x is the docked 1920 x 1080 output), through Eden's resolution scaling.
 - **Anti-aliasing:** off, FXAA or SMAA, applied to the finished frame.
 - **Scaling filter:** how the frame is fitted to the window: area (the default; averages pixels when shrinking, so a render resolution above the window size works as supersampling), bilinear, bicubic, Lanczos, AMD FSR or nearest neighbour.
+- **Asynchronous shaders** (`async_shaders`, on by default): the graphics driver compiles a new shader pipeline on a worker thread, and without this the first draw that uses it waits for the compile, 100-200 ms at a time. The game's speed follows the frame rate while sound plays on in real time, so cutscenes drift out of sync. With it on, such a draw is skipped until the pipeline is ready (Eden still waits for small render targets and draws that write memory), so an effect seen for the first time may be missing for a moment. The disk shader cache keeps every pipeline, so this matters once per pipeline.
 
 The game's output goes to `work/port/b3port.log`. The launcher hides while the game runs and closes when the game ends normally. If the game fails, the launcher comes back with the exit code and a button that opens the log. `b3launcher --play` starts the game at once with the saved settings, for a desktop shortcut.
 
@@ -214,6 +215,7 @@ Unimplemented commands stop the run with the service name, command id and argume
 | `B3_TRACE=1` / `2` | Log kernel and IPC calls / also guest backtraces |
 | `B3_FULLSCREEN=1` | Start in fullscreen, whatever `settings.ini` says |
 | `B3_FPS=1` | Log the frame rate every second |
+| `B3_PROFILE=1` / `<ms>` | Slow-frame profiler: for every frame of 40 ms (or `<ms>`) or more, log what took 1 ms or more in it (kernel lock held or waited for, GPU calls, page faults, GPU thread work, waits for the GPU, pipeline compiles, presentation), plus a frame-time summary every 10 s. See [runtime/src/profile.hpp](runtime/src/profile.hpp) |
 | `B3_INPUT_LOG=1` | Log DualSense button and stick changes |
 | `B3_AUTO_PRESS=<hex mask>` | Tap buttons every 2 s in unattended runs (1 = A, 400 = Plus) |
 | `B3_MUTE=1` | No sound output |

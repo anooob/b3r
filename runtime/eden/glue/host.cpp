@@ -38,6 +38,28 @@ Core::System& System() {
 
 using b3::g_host;
 
+// ------------------------------------------------------------------ slow-frame profiler
+// Timed GPU-side work (patched into Eden, see CMakeLists.txt) goes to b3port's profiler as a log
+// line it recognises: "[prof] <start ns> <end ns> <what>", on the steady clock both sides read.
+extern "C" unsigned long long b3_prof_now() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+extern "C" void b3_prof_note(const char* what, unsigned long long start, unsigned long long end) {
+    static const bool on = [] {
+        const char* v = std::getenv("B3_PROFILE");
+        return v && *v && std::strcmp(v, "0") != 0;
+    }();
+    if (!on || end - start < 1000000 || !g_host.log) {
+        return;
+    }
+    char msg[128];
+    std::snprintf(msg, sizeof(msg), "[prof] %llu %llu %s", start, end, what);
+    g_host.log(msg);
+}
+
 // ------------------------------------------------------------------ guest memory
 namespace Core::Memory {
 namespace {
@@ -200,6 +222,9 @@ extern "C" int b3gpu_init(const B3GpuHost* host) {
         }
         v.scaling_filter.SetValue(f);
     }
+    // Pipelines are compiled by worker threads; with this on, a draw whose pipeline is not ready
+    // is skipped (Eden still waits where skipping would lose data: small targets, memory writes).
+    v.use_asynchronous_shaders.SetValue(host->async_shaders != 0);
     if (const char* d = std::getenv("B3_GPU_DEBUG"); d && *d == '1') {
         v.renderer_debug.SetValue(true); // Vulkan validation layer, if installed
     }

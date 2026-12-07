@@ -46,6 +46,12 @@ constexpr size_t kHostStack = 64ull << 20;
 
 thread_local KThread* t_cur = nullptr;
 
+// For the slow-frame profiler: the kernel lock is released while a thread waits on its cv.
+struct HoldPause {
+    HoldPause() { if (prof::g_on) prof::hold_pause(); }
+    ~HoldPause() { if (prof::g_on) prof::hold_resume(); }
+};
+
 const char* svc_name(uint32_t n) {
     switch (n) {
     case 0x01: return "SetHeapSize";
@@ -194,6 +200,7 @@ void Kernel::start_thread(std::shared_ptr<KThread> t) {
 
 void Kernel::thread_main(KThread* t) {
     t_cur = t;
+    prof::set_thread(t->id);
     if (g_trace) log("[thread %llx] start at %s", (unsigned long long)t->id, describe(t->entry).c_str());
     if (!setjmp(t->exit_jmp)) {
         rt_call(&t->cpu, t->entry);
@@ -230,6 +237,7 @@ int Kernel::boot(uint64_t entry, const ProcessInfo& pi) {
 uint32_t Kernel::block(Lock& lk, KThread* t, int64_t timeout_ns) {
     t->woken = false;
     waiters_.push_back(t);
+    HoldPause pause;  // the lock is released while waiting
     if (timeout_ns < 0) {
         t->cv.wait(lk, [&] { return t->woken; });
     } else {
@@ -465,7 +473,12 @@ void Kernel::svc(CPU* c, uint32_t n, uint64_t pc) {
     if (g_trace_bt) log("    backtrace:%s", backtrace(c).c_str());
 
     uint32_t r = R_OK;
-    Lock lk(k_);
+    lock_timed(svc_name(n));
+    Lock lk(k_, std::adopt_lock);
+    struct HoldEnd {
+        ~HoldEnd() { if (prof::g_on) prof::hold_end(); }
+    } hold_end;  // destroyed before lk unlocks
+    if (prof::g_on) prof::hold_begin(svc_name(n));
     switch (n) {
     case 0x01: r = svc_set_heap_size(c); break;
     case 0x02: memory().set_perm(c->x[0], c->x[1], (uint32_t)c->x[2]); break;
@@ -617,6 +630,7 @@ void Kernel::svc(CPU* c, uint32_t n, uint64_t pc) {
         memory().write32(key, 1);
         auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(timeout < 0 ? 0 : timeout);
         r = R_OK;
+        HoldPause pause;  // the lock is released while waiting
         while (!t->woken) {
             if (timeout >= 0 && t->wait == KThread::CondVar) {
                 t->cv.wait_until(lk, deadline);

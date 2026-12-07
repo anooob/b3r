@@ -152,9 +152,10 @@ int main(int argc, char** argv) {
         const auto path = settings.empty() ? b3::settings_path_for(layout) : std::filesystem::path(settings);
         b3::Settings& s = config().settings;
         if (b3::load_settings(path, s))
-            log("[rt] settings from %s: %s, render scale %gx, anti-aliasing %s, scaling %s", path.string().c_str(),
-                b3::display_mode_name(s.display_mode), s.resolution_scale, b3::anti_aliasing_name(s.anti_aliasing),
-                b3::scaling_filter_name(s.scaling_filter));
+            log("[rt] settings from %s: %s, render scale %gx, anti-aliasing %s, scaling %s, async shaders %s",
+                path.string().c_str(), b3::display_mode_name(s.display_mode), s.resolution_scale,
+                b3::anti_aliasing_name(s.anti_aliasing), b3::scaling_filter_name(s.scaling_filter),
+                s.async_shaders ? "on" : "off");
         else if (!settings.empty())
             log("[rt] cannot read %s; using default settings", settings.c_str());
     }

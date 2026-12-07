@@ -9,6 +9,7 @@
 #include "../memory.hpp"
 #include "b3gpu_interface.h"  // B3GPU_INTERFACE_ID (written by runtime/CMakeLists.txt)
 #include "../platform.hpp"
+#include "../profile.hpp"
 #include "../runtime.hpp"
 
 namespace rt {
@@ -46,11 +47,19 @@ void gpu_start() {
         h.event_destroy = [](void* e) { delete static_cast<std::shared_ptr<KEvent>*>(e); };
         h.event_signal = [](void* e) { kernel().signal_async(*gpu_event(e)); };
         h.event_clear = [](void* e) { gpu_event(e)->sig = false; };
-        h.log = [](const char* m) { log("%s", m); };
+        h.log = [](const char* m) {
+            unsigned long long t0, t1;
+            int n = 0;
+            if (std::sscanf(m, "[prof] %llu %llu %n", &t0, &t1, &n) == 2 && n)  // see profile.hpp
+                prof::event(m + n, nullptr, prof::from_steady(t0), prof::from_steady(t1));
+            else
+                log("%s", m);
+        };
         h.window = platform_window();
         h.resolution_scale = config().settings.resolution_scale;
         h.anti_aliasing = int(config().settings.anti_aliasing);  // same order as B3GPU_AA_*
         h.scaling_filter = int(config().settings.scaling_filter);  // same order as B3GPU_FILTER_*
+        h.async_shaders = config().settings.async_shaders ? 1 : 0;
         memory().set_write_handler([](uint64_t page) { b3gpu_guest_write(page); });
         if (!b3gpu_init(&h)) fatal(current_cpu(), "GPU start-up failed");
         platform_gpu_ready();

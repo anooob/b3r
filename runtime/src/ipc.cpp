@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "memory.hpp"
+#include "profile.hpp"
 #include "runtime.hpp"
 
 namespace rt {
@@ -92,6 +93,7 @@ bool ServiceObject::handle(IpcCtx& ctx) {
     auto it = cmds_.find(ctx.cmd);
     if (it == cmds_.end()) return false;
     if (g_trace) log("[ipc] %s: %u %s", name_.c_str(), ctx.cmd, it->second.first);
+    if (prof::g_on) prof::hold_begin(name_.c_str(), it->second.first);  // names the kernel lock's holder
     it->second.second(ctx);
     return true;
 }

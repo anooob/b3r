@@ -95,10 +95,24 @@ Source: Eden (`git.eden-emu.dev/eden-emu/eden`, GPL-3.0), shallow clone in
   cutscenes and gameplay.
   A port of Eden's `audio_core` renderer was built and then removed again, because this game never
   opens a renderer; `audren:u` keeps its small silent implementation.
-- **Frame drops (later):** short dips to about 15 fps slow the game down, because its speed follows
-  the frame rate. Likely causes: first-time shader builds (the disk shader cache is on and rebuilt at
-  start-up), CPU video decoding, runtime services. To try: log slow frames; Eden's
-  `use_asynchronous_shaders` (off). Decoupling game speed from frame rate would need a game patch.
+- **Frame drops:** dips slow the game down, because its speed follows the frame rate, and in
+  cutscenes the sound drifts ahead. Measured 2026-12-07 with `B3_PROFILE=1` (two 12-15 minute runs
+  by the user, warm and cold shader cache):
+  - *Pipeline compiles.* The driver compiles a new pipeline on Eden's worker threads; the Vulkan
+    worker then waits for it at the first draw, 100-220 ms at a time (cold cache: 40 GPU-side
+    waits of 50 ms or more, 5.1 s; warm: 14, 2.0 s). The cutscene that drifted with a cold cache did
+    not with a warm one. Eased by the `async_shaders` setting (on by default): a third run with both
+    the port's and NVIDIA's shader caches empty still had 70 compile waits (3.6 s, up to 388 ms),
+    because Eden still waits for full-screen passes, small render targets and compute shaders;
+    the user found the sound more in sync, but not all drops gone. These waits happen once per
+    pipeline (both caches keep them).
+  - *RomFS reads under the kernel lock.* Each read (5-70 ms, decrypting from the game file) held the
+    kernel lock, stopping the main thread and the audio thread: 4.5 s in the warm run. Reads now run
+    without it.
+  - Still open: a few GPU-side stalls of 300-650 ms at scene changes (the GPU thread waits for the
+    GPU inside one command list, the game waits on a syncpoint); write faults that wait for the GPU
+    (up to 99 ms); log lines written under the kernel lock take 3-7 ms each, up to 90 ms
+    (save-data opens, service lookups), although a plain write takes 0.004 ms.
 - **Controllers:** SDL3 gamepads (`runtime/src/input.cpp`, 2026-12-04), all merged into player 1 and mapped
   by position; keyboard by scancode while the window has the focus. Replaced the XInput + raw-HID
   DualSense code of 2026-12-03. Checked 2026-12-04 with `B3_INPUT_LOG=1` (DualSense and keyboard): every button,

@@ -61,6 +61,7 @@ typedef struct {
     float resolution_scale;  // render resolution multiplier: 0.5, 0.75, 1, 1.5, 2, 3 or 4
     int anti_aliasing;       // B3GPU_AA_*
     int scaling_filter;      // B3GPU_FILTER_*
+    int async_shaders;       // 1: skip draws whose pipeline is still compiling instead of waiting
 } B3GpuHost;
 
 // The interface ID b3gpu was built with: a hash of this header (runtime/cmake/b3gpu_interface.cmake).

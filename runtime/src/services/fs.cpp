@@ -84,8 +84,15 @@ public:
             int64_t off = c.pop<int64_t>(), size = c.pop<int64_t>();
             Buf b = c.out_buf(0);
             if (off < 0 || size < 0 || off + size > size_ || (uint64_t)size > b.size) { c.result = R_OUT_OF_RANGE; return; }
-            std::lock_guard g(m_);
-            if (!read(off, b.addr, (size_t)size)) c.result = R_OUT_OF_RANGE;
+            // Reading and decrypting takes milliseconds: without the kernel lock, so other guest
+            // threads (the game's main thread, audio) keep running meanwhile. The caller is blocked
+            // in this request, so its buffer stays mapped; RomStorage has a lock of its own.
+            bool ok = false;
+            kernel().unlocked([&] {
+                std::lock_guard g(m_);
+                ok = read(off, b.addr, (size_t)size);
+            });
+            if (!ok) c.result = R_OUT_OF_RANGE;
         });
         on(4, "GetSize", [this](IpcCtx& c) { c.push<int64_t>(size_); });
         stub(2, "Flush");

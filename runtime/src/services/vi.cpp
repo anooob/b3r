@@ -7,6 +7,7 @@
 #include "../gpu/gpu.hpp"
 #include "../ipc.hpp"
 #include "../platform.hpp"
+#include "../profile.hpp"
 #include "../runtime.hpp"
 
 namespace rt {
@@ -48,7 +49,10 @@ public:
             int32_t id = c.pop<int32_t>();
             uint32_t code = c.pop<uint32_t>(), flags = c.pop<uint32_t>();
             auto in = c.read_in(0);
-            if (code == 7) platform_frame_queued();  // QueueBuffer
+            if (code == 7) {  // QueueBuffer
+                platform_frame_queued();
+                if (prof::g_on) prof::frame();
+            }
             std::vector<uint8_t> out(c.out_buf(0).size);
             kernel().unlocked([&] {  // DequeueBuffer can wait for the compositor
                 b3gpu_binder_transact(id, code, in.data(), in.size(), out.data(), out.size(), flags);

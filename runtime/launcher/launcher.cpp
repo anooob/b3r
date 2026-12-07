@@ -833,6 +833,13 @@ bool draw(State& st) {
          "than the window, which turns a high render resolution into supersampling, and stays sharp when "
          "enlarging. FSR only helps when enlarging; nearest neighbour gives hard pixel edges.");
 
+    row("Asynchronous shaders");
+    ImGui::Checkbox("##async", &s.async_shaders);
+    help("On: the game never waits for a shader that is still being compiled, so there is no stutter (and "
+         "no sound drifting ahead of cutscenes) when something is drawn for the first time. Such an effect "
+         "or object may be missing for a moment instead. Compiled shaders are kept, so this only matters "
+         "the first time. Off: wait for every shader.");
+
     ImGui::EndChild();
 
     // Bottom bar: status, then the buttons.
