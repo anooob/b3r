@@ -46,6 +46,10 @@ struct Settings {
     // it, as presentation waits for vertical sync. 60 is the Switch's. Game speed is the same at any
     // frame rate; screens the game itself runs at 30 or 15 fps stay at that.
     int frame_rate_limit = 60;
+    // Write the game's log (b3port.log) and Eden's GPU log (<data>/gpu/log/eden_log.txt). Off, nothing
+    // is written while the game runs; a crash or failed start still writes its message and the last
+    // lines before it.
+    bool logging = false;
 };
 
 inline std::string frame_rate_limit_name(int limit) { return limit <= 0 ? "unlimited" : std::to_string(limit); }
@@ -124,6 +128,9 @@ inline bool load_settings(const std::filesystem::path& path, Settings& s) {
         } else if (key == "async_shaders") {
             if (value == "on" || value == "true" || value == "1") s.async_shaders = true;
             else if (value == "off" || value == "false" || value == "0") s.async_shaders = false;
+        } else if (key == "logging") {
+            if (value == "on" || value == "true" || value == "1") s.logging = true;
+            else if (value == "off" || value == "false" || value == "0") s.logging = false;
         } else if (key == "frame_rate_limit") {
             int v = -1;
             if (value == "unlimited") v = 0;
@@ -165,11 +172,14 @@ inline bool save_settings(const std::filesystem::path& path, const Settings& s) 
                  "# first time may be missing for a moment); off: wait for it\n"
                  "async_shaders = %s\n"
                  "# most frames a second: 30, 60, 120, 144, 165, 240 or unlimited; game speed is the same at any\n"
-                 "frame_rate_limit = %s\n",
+                 "frame_rate_limit = %s\n"
+                 "# on: write logs for finding problems (b3port.log, gpu/log/eden_log.txt); off: only crashes\n"
+                 "logging = %s\n",
                  display_mode_name(s.display_mode), s.window_width, s.window_height, s.fullscreen_width,
                  s.fullscreen_height, s.fullscreen_refresh, s.display, s.resolution_scale,
                  anti_aliasing_name(s.anti_aliasing), scaling_filter_name(s.scaling_filter),
-                 s.async_shaders ? "on" : "off", frame_rate_limit_name(s.frame_rate_limit).c_str());
+                 s.async_shaders ? "on" : "off", frame_rate_limit_name(s.frame_rate_limit).c_str(),
+                 s.logging ? "on" : "off");
     std::ofstream f(path, std::ios::trunc);  // path overload: non-ASCII folders work on Windows too
     f << text;
     f.close();

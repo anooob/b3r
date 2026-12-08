@@ -144,14 +144,26 @@ int main(int argc, char** argv) {
 
     ProcessInfo pi;
     std::vector<Module> mods;
+    const auto fail = [](int code) {  // a failed start writes what was logged, even with logging off
+        log_dump_recent();
+        return code;
+    };
     if (!load_layout(layout, pi, mods)) {
         log("cannot read layout %s", layout.c_str());
-        return 2;
+        return fail(2);
     }
     {
         const auto path = settings.empty() ? b3::settings_path_for(layout) : std::filesystem::path(settings);
         b3::Settings& s = config().settings;
-        if (b3::load_settings(path, s))
+        const bool loaded = b3::load_settings(path, s);
+        // Debugging features that only show up in the log turn it on.
+        const auto env_on = [](const char* name) {
+            const char* v = std::getenv(name);
+            return v && *v && std::strcmp(v, "0") != 0;
+        };
+        log_set_enabled(s.logging || g_trace || env_on("B3_LOG") || env_on("B3_PROFILE") || env_on("B3_FPS") ||
+                        env_on("B3_INPUT_LOG"));
+        if (loaded)
             log("[rt] settings from %s: %s, render scale %gx, anti-aliasing %s, scaling %s, async shaders %s, "
                 "frame rate limit %s",
                 path.string().c_str(), b3::display_mode_name(s.display_mode), s.resolution_scale,
@@ -161,11 +173,11 @@ int main(int argc, char** argv) {
             log("[rt] cannot read %s; using default settings", settings.c_str());
     }
     platform_start();  // window and gamepads, on their own thread
-    if (!memory().init()) return 1;
+    if (!memory().init()) return fail(1);
     install_crash_handler();
     for (const Module& m : mods)
-        if (!load_module(m)) return 1;
-    if (!load_game(config().game_lib.empty() ? default_game_lib() : std::filesystem::path(std::u8string(config().game_lib.begin(), config().game_lib.end())))) return 1;
+        if (!load_module(m)) return fail(1);
+    if (!load_game(config().game_lib.empty() ? default_game_lib() : std::filesystem::path(std::u8string(config().game_lib.begin(), config().game_lib.end())))) return fail(1);
     init_dispatch();
     return kernel().boot(mods.front().base, pi);
 }

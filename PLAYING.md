@@ -50,7 +50,7 @@ Everything b3 creates is in the `data` folder inside the b3 folder:
 |---|---|
 | Saves | `data\userdata\save\` (back this folder up to keep your progress) |
 | Settings | `data\port\settings.ini` |
-| Game log | `data\port\b3port.log` (the **Log** button in the launcher) |
+| Game log | `data\port\b3port.log` (the **Log** button in the launcher); empty unless **Logging** is on or the game crashed |
 | Setup log | `data\setup.log` (the **Log** button on the setup screen) |
 | Shader cache | `data\userdata\gpu\shader\` (makes later starts smoother; safe to delete) |
 | Generated game code | `data\analysis`, `data\exefs`, `data\port\gen`, `data\port\game-obj` and `bin\b3game.dll` |
@@ -66,5 +66,6 @@ The generated game code is made from **your** copy of the game: don't share it, 
 - **Setup says the game file is not supported:** it must be the base game 1.0.0 as an NSP; the message says what the file is instead (an update, DLC, another version or another game).
 - **Setup says something about prod.keys:** the message names the missing or wrong key. Dump the keys again from your Switch.
 - **Setup or the game fails:** the message points to the log. The **Log** buttons open it; include it when you report a problem.
+- **The game misbehaves without crashing:** turn on **Logging** in the launcher (Troubleshooting), play until it happens again, and include `data\port\b3port.log` and `data\userdata\gpu\log\eden_log.txt` in your report. Turn it off again afterwards: writing logs can cause small stutters.
 
 b3 is free software under the GNU GPL version 3 (`LICENSE.txt`); the third-party components and their licenses are listed in `THIRD_PARTY_NOTICES.md`, and `SOURCE.md` says where to get the source code.

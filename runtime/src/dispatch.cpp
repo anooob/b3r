@@ -4,8 +4,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <format>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include "fiber.hpp"
@@ -31,10 +33,35 @@ namespace rt {
 
 bool g_trace = false, g_trace_bt = false;
 static std::mutex g_log_mtx;
+static std::atomic<bool> g_log_on{false};
+static std::deque<std::string> g_log_recent;  // logging off: the newest lines, for a crash report
+constexpr size_t kLogRecent = 64;
 static std::vector<std::pair<uint64_t, b3_fn>> g_fns;
 // Module table of the game library (b3game.dll / libb3game.so), set by load_game().
 static const B3Module* b3_modules = nullptr;
 static int b3_module_count = 0;
+
+// Writes the kept lines; the caller holds g_log_mtx.
+static void write_recent(const char* title) {
+    if (g_log_recent.empty()) return;
+    if (title) std::fprintf(stderr, "%s\n", title);
+    for (const std::string& l : g_log_recent) std::fprintf(stderr, "%s\n", l.c_str());
+    g_log_recent.clear();
+    std::fflush(stderr);
+}
+
+void log_set_enabled(bool on) {
+    std::lock_guard g(g_log_mtx);
+    g_log_on = on;
+    if (on) write_recent(nullptr);
+}
+
+bool log_enabled() { return g_log_on; }
+
+void log_dump_recent() {
+    std::lock_guard g(g_log_mtx);
+    write_recent("last log lines (logging is off):");
+}
 
 void log(const char* fmt, ...) {
     const uint64_t t0 = prof::g_on ? prof::now_ns() : 0;
@@ -42,10 +69,17 @@ void log(const char* fmt, ...) {
         std::lock_guard g(g_log_mtx);
         va_list ap;
         va_start(ap, fmt);
-        std::vfprintf(stderr, fmt, ap);
+        if (g_log_on) {
+            std::vfprintf(stderr, fmt, ap);
+            std::fputc('\n', stderr);
+            std::fflush(stderr);
+        } else {
+            char buf[512];
+            std::vsnprintf(buf, sizeof buf, fmt, ap);
+            if (g_log_recent.size() == kLogRecent) g_log_recent.pop_front();
+            g_log_recent.emplace_back(buf);
+        }
         va_end(ap);
-        std::fputc('\n', stderr);
-        std::fflush(stderr);
     }
     if (prof::g_on) prof::event("log write", fmt, t0, prof::now_ns());
 }
@@ -89,6 +123,7 @@ void dump_cpu(CPU* c) {
 void fatal(CPU* c, const char* fmt, ...) {
     {
         std::lock_guard g(g_log_mtx);
+        write_recent("last log lines (logging is off):");
         va_list ap;
         va_start(ap, fmt);
         std::fprintf(stderr, "\nFATAL: ");

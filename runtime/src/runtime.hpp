@@ -13,6 +13,12 @@ namespace rt {
 extern bool g_trace, g_trace_bt;
 std::string backtrace(CPU* c);
 void log(const char* fmt, ...);
+// Logging is off until log_set_enabled(true) (the logging setting, or a debugging variable such as
+// B3_LOG=1). Off, lines are only kept in memory: the last few are written with a fatal error, or by
+// log_dump_recent() when start-up fails. Lines logged before the decision are written once it is on.
+void log_set_enabled(bool on);
+bool log_enabled();
+void log_dump_recent();
 [[noreturn]] void fatal(CPU* c, const char* fmt, ...);
 void dump_cpu(CPU* c);
 

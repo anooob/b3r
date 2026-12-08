@@ -850,6 +850,13 @@ bool draw(State& st) {
          "runs at the same speed at any frame rate, also when the frame rate drops (down to 15 fps). "
          "60 fps is the Switch's. Movies and screens the game itself runs at 30 fps stay at 30.");
 
+    heading("Troubleshooting");
+    row("Logging");
+    ImGui::Checkbox("##logging", &s.logging);
+    help("Writes what the game and its graphics do to b3port.log and gpu\\log\\eden_log.txt in the data "
+         "folder, for finding problems. Writing logs can cause small stutters, so leave it off for playing. "
+         "Off, a crash still writes its message and the last lines before it to b3port.log.");
+
     ImGui::EndChild();
 
     // Bottom bar: status, then the buttons.

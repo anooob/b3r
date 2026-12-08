@@ -228,13 +228,18 @@ extern "C" int b3gpu_init(const B3GpuHost* host) {
     if (const char* d = std::getenv("B3_GPU_DEBUG"); d && *d == '1') {
         v.renderer_debug.SetValue(true); // Vulkan validation layer, if installed
     }
-    if (const char* f = std::getenv("B3_GPU_LOG")) {
-        v.log_filter.SetValue(f); // for example "*:Info Service.NVDRV:Debug"
+    const char* gpu_log = std::getenv("B3_GPU_LOG");
+    if (gpu_log) {
+        v.log_filter.SetValue(gpu_log); // for example "*:Info Service.NVDRV:Debug"
         v.log_flush_line.SetValue(true); // every line reaches the file, even if the process is killed
     }
-    Common::Log::Initialize();
-    Common::Log::SetColorConsoleBackendEnabled(true);
-    Common::Log::Start();
+    // Eden writes each log line on the thread that logs it (GPU thread, shader compilers), to the
+    // console and the file. Never initialised, its log calls do nothing.
+    if (host->logging || gpu_log) {
+        Common::Log::Initialize();
+        Common::Log::SetColorConsoleBackendEnabled(true);
+        Common::Log::Start();
+    }
 
     b3::g_window = b3::CreateGameWindow(host->window);
     if (!b3::g_window) {

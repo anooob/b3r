@@ -65,6 +65,7 @@ typedef struct {
     // Frames a second at which frames at swap interval 1 are composed; 0 = as soon as they are
     // queued. Longer swap intervals and the vsync event stay at 60 Hz.
     int frame_rate_limit;
+    int logging;  // 1: Eden's log, to <data>/gpu/log/eden_log.txt and the console; 0: none
 } B3GpuHost;
 
 // The interface ID b3gpu was built with: a hash of this header (runtime/cmake/b3gpu_interface.cmake).
